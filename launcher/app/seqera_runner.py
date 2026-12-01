@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from app.config import settings
+from app.samplesheet import samplesheet_text
 
 # Seqera run status -> the local runner's process states.
 _RUNNING = {"SUBMITTED", "RUNNING"}
@@ -145,7 +146,8 @@ def _workflow(job_id: str) -> Optional[dict]:
 
 # ── the five runner operations ─────────────────────────────────────────────────────────
 
-def start_job(job_id: str, read_paths: List[Path], reference: Path, params: dict) -> dict:
+def start_job(job_id: str, read_paths: List[Path], reference: Path, params: dict,
+              platform: Optional[str] = None, clair3_model: Optional[str] = None) -> dict:
     """Write the samplesheet into the storage mount and launch the Launchpad pipeline."""
     if not settings.SEQERA_PIPELINE_ID:
         raise SeqeraError("Seqera mode needs SEQERA_PIPELINE_ID (the Launchpad pipeline to launch).")
@@ -154,7 +156,7 @@ def start_job(job_id: str, read_paths: List[Path], reference: Path, params: dict
     launch_dir.mkdir(parents=True, exist_ok=True)
     reads = [to_remote(p) for p in read_paths]
     sheet = launch_dir / "samplesheet.csv"
-    sheet.write_text(f"sample,fastq_1,fastq_2\n{job_id},{reads[0]},{reads[1] if len(reads) > 1 else ''}\n")
+    sheet.write_text(samplesheet_text(job_id, reads, platform, clair3_model))
 
     launch = _api("GET", f"/pipelines/{settings.SEQERA_PIPELINE_ID}/launch").get("launch") or {}
     ce = launch.get("computeEnv") or {}

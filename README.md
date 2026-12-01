@@ -67,6 +67,9 @@ subsample to `--lr_max_coverage` (100x, rasusa) → minimap2 (`lr:hq` / `map-hif
 coverage, read evidence, Kraken2/MASH and `results.json` as for short reads. Sniffles2's duplicate
 records (an inversion is reported as INV + breakends) are merged in the report.
 
+From the web UI: choose the **Long reads** tab (Nanopore or PacBio HiFi, Clair3 model, ploidy)
+and upload one FASTQ; the launcher writes `platform` / `clair3_model` into the samplesheet.
+
 The Clair3 model must match the basecaller: set `clair3_model` per row or
 `--clair3_model_ont` / `--clair3_model_hifi`. Benchmarks and the reasoning behind every default:
 [`docs/longread_research.md`](docs/longread_research.md).

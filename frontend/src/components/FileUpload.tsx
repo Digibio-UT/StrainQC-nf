@@ -24,7 +24,9 @@ const FileUpload: React.FC = () => {
     
     // Analysis Options
     const [polymorphismMode, setPolymorphismMode] = useState<boolean>(false);
-    const [variantCaller, setVariantCaller] = useState<'breseq' | 'gatk'>('breseq');
+    // 'longread' is a UI mode, not a pipeline --variant_caller: it sends `platform` instead, and
+    // the pipeline routes the sample to minimap2 + Clair3 + Sniffles2.
+    const [variantCaller, setVariantCaller] = useState<'breseq' | 'gatk' | 'longread'>('breseq');
     const [ploidy, setPloidy] = useState<number>(1);
     const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
@@ -36,6 +38,13 @@ const FileUpload: React.FC = () => {
     const [breseqNoJunctionPrediction, setBreseqNoJunctionPrediction] = useState<boolean>(false);
     const [breseqConsensusCovEachStrand, setBreseqConsensusCovEachStrand] = useState<string>('0');
     const [breseqTargetedSequencing, setBreseqTargetedSequencing] = useState<boolean>(false);
+
+    // Long-read options (ONT / PacBio HiFi). Empty model = pipeline default for the platform.
+    const [lrPlatform, setLrPlatform] = useState<'ont' | 'hifi'>('ont');
+    const [clair3Model, setClair3Model] = useState<string>('');
+    const [lrMinLength, setLrMinLength] = useState<string>('2000');
+    const [lrMinQuality, setLrMinQuality] = useState<string>('10');
+    const [lrMaxCoverage, setLrMaxCoverage] = useState<string>('100');
 
     // GATK advanced options (shared between HC and Mutect2)
     const [gatkMinBaseQuality, setGatkMinBaseQuality] = useState<string>('10');
@@ -133,11 +142,23 @@ const FileUpload: React.FC = () => {
             setAnalysisMessage("Please upload both files first.");
             return;
         }
+        if (variantCaller === 'longread' && fileIds.length !== 1) {
+            setAnalysisMessage("Long-read analysis takes exactly one FASTQ file per sample.");
+            return;
+        }
+        const longReadOptions = {
+            platform: lrPlatform,
+            ...(clair3Model ? { clair3_model: clair3Model } : {}),
+            ploidy,
+            lr_min_length: parseInt(lrMinLength) || 0,
+            lr_min_quality: parseInt(lrMinQuality) || 0,
+            lr_max_coverage: parseInt(lrMaxCoverage) || 0,
+        };
         try {
             const response = await axios.post('/api/v1/analysis/start', {
                 file_ids: fileIds,
                 reference_genome_id: refFileId,
-                options: {
+                options: variantCaller === 'longread' ? longReadOptions : {
                     variant_caller: variantCaller,
                     polymorphism_mode: polymorphismMode,
                     ...(variantCaller === 'gatk' ? { ploidy } : {}),
@@ -163,7 +184,8 @@ const FileUpload: React.FC = () => {
             setAnalysisMessage(`Analysis started! Job ID: ${response.data.job_id}`);
             setJobId(response.data.job_id);
         } catch (error) {
-            setAnalysisMessage('Failed to start analysis.');
+            const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined;
+            setAnalysisMessage(detail ? `Failed to start analysis: ${detail}` : 'Failed to start analysis.');
             console.error(error);
         }
     }
@@ -243,7 +265,10 @@ const FileUpload: React.FC = () => {
                     {/* Step 2: Sequencing Data */}
                     <div style={{ marginBottom: '20px', padding: '10px', backgroundColor: '#f9f9f9', borderRadius: '5px' }}>
                         <h3>2. Upload Sequencing Data (FASTQ)</h3>
-                        <p style={{ fontSize: '0.9em', color: '#666' }}>Accepted formats: .fastq, .fastq.gz</p>
+                        <p style={{ fontSize: '0.9em', color: '#666' }}>
+                            Accepted formats: .fastq, .fastq.gz. Illumina: one file (single-end) or two (paired-end).
+                            Nanopore / PacBio HiFi: one file.
+                        </p>
                         <input type="file" onChange={handleFileChange} accept=".fastq,.fastq.gz,.fq,.fq.gz,.gz" multiple />
                         <button 
                             onClick={uploadFiles} 
@@ -298,6 +323,25 @@ const FileUpload: React.FC = () => {
                             >
                                 GATK
                                 <span style={{ fontSize: '0.8em', fontWeight: 400, marginLeft: '6px', color: '#888' }}>BWA-MEM + HaplotypeCaller</span>
+                            </button>
+                            <button
+                                onClick={() => setVariantCaller('longread')}
+                                style={{
+                                    padding: '10px 24px',
+                                    cursor: 'pointer',
+                                    border: 'none',
+                                    borderBottom: variantCaller === 'longread' ? '3px solid #6a1b9a' : '3px solid transparent',
+                                    backgroundColor: variantCaller === 'longread' ? '#f3e5f5' : 'transparent',
+                                    color: variantCaller === 'longread' ? '#6a1b9a' : '#666',
+                                    fontWeight: variantCaller === 'longread' ? 700 : 400,
+                                    fontSize: '0.95em',
+                                    borderRadius: '6px 6px 0 0',
+                                    marginBottom: '-2px',
+                                    transition: 'all 0.15s ease',
+                                }}
+                            >
+                                Long reads
+                                <span style={{ fontSize: '0.8em', fontWeight: 400, marginLeft: '6px', color: '#888' }}>Nanopore / PacBio HiFi</span>
                             </button>
                         </div>
 
@@ -363,6 +407,88 @@ const FileUpload: React.FC = () => {
                                                 <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                                                     <input type="checkbox" checked={breseqTargetedSequencing} onChange={e => setBreseqTargetedSequencing(e.target.checked)} />
                                                     <span>Targeted Sequencing <span style={{ color: '#999' }}>(amplicon mode)</span></span>
+                                                </label>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            ) : variantCaller === 'longread' ? (
+                                /* ── Long-read Tab ── */
+                                <div>
+                                    <p style={{ fontSize: '0.85em', color: '#555', margin: '0 0 12px 0' }}>
+                                        Aligns long reads with minimap2, calls SNPs and small indels with Clair3 and
+                                        structural variants (insertions, deletions, inversions, duplications) with Sniffles2.
+                                    </p>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '18px', marginBottom: '12px' }}>
+                                        <strong>Platform:</strong>
+                                        <label style={{ cursor: 'pointer' }}>
+                                            <input type="radio" checked={lrPlatform === 'ont'}
+                                                   onChange={() => { setLrPlatform('ont'); setClair3Model(''); }} /> Oxford Nanopore (R10.4.1)
+                                        </label>
+                                        <label style={{ cursor: 'pointer' }}>
+                                            <input type="radio" checked={lrPlatform === 'hifi'}
+                                                   onChange={() => { setLrPlatform('hifi'); setClair3Model(''); }} /> PacBio HiFi
+                                        </label>
+                                    </div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
+                                        <strong>Clair3 model:</strong>
+                                        <select value={clair3Model} onChange={e => setClair3Model(e.target.value)} style={{ padding: '4px 8px' }}>
+                                            {lrPlatform === 'ont' ? (
+                                                <>
+                                                    <option value="">Default: R10.4.1 sup v5.0 (general)</option>
+                                                    <option value="r1041_e82_400bps_sup_v430_bacteria_finetuned">Bacteria: R10.4.1 sup v4.3, fine-tuned</option>
+                                                    <option value="r1041_e82_400bps_sup_v520">R10.4.1 sup v5.2</option>
+                                                    <option value="r1041_e82_400bps_sup_v410">R10.4.1 sup v4.1</option>
+                                                    <option value="r1041_e82_400bps_hac_v520">R10.4.1 hac v5.2</option>
+                                                    <option value="r1041_e82_400bps_hac_v500">R10.4.1 hac v5.0</option>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <option value="">Default: Revio</option>
+                                                    <option value="hifi_sequel2">Sequel II</option>
+                                                </>
+                                            )}
+                                        </select>
+                                    </div>
+                                    <p style={{ fontSize: '0.8em', color: '#888', margin: '0 0 12px 0' }}>
+                                        {lrPlatform === 'ont'
+                                            ? 'Pick the model that matches the basecaller (sup / hac and version). For bacteria basecalled with sup, the fine-tuned bacteria model found more SNPs in repeats.'
+                                            : 'The Revio model was more accurate in our tests, also for Sequel II reads.'}
+                                    </p>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                        <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
+                                            <strong style={{ marginRight: '8px' }}>Ploidy:</strong>
+                                            <select value={ploidy} onChange={(e) => setPloidy(Number(e.target.value))} style={{ padding: '4px 8px' }}>
+                                                <option value={1}>1 (Haploid)</option>
+                                                <option value={2}>2 (Diploid)</option>
+                                            </select>
+                                        </label>
+                                    </div>
+                                    {/* Advanced Options Toggle */}
+                                    <div style={{ marginTop: '12px', borderTop: '1px solid #e0e0e0', paddingTop: '8px' }}>
+                                        <button
+                                            onClick={() => setShowAdvanced(!showAdvanced)}
+                                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6a1b9a', fontSize: '0.85em', padding: 0 }}
+                                        >
+                                            {showAdvanced ? '▾' : '▸'} Advanced Options
+                                        </button>
+                                        {showAdvanced && (
+                                            <div style={{ marginTop: '10px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', fontSize: '0.85em' }}>
+                                                {lrPlatform === 'ont' && (
+                                                    <>
+                                                        <label style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                                            <span>Min Read Length <span style={{ color: '#999' }}>(default: 2000)</span></span>
+                                                            <input type="number" min="0" step="100" value={lrMinLength} onChange={e => setLrMinLength(e.target.value)} style={{ padding: '4px 6px', width: '120px' }} />
+                                                        </label>
+                                                        <label style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                                            <span>Min Read Quality <span style={{ color: '#999' }}>(default: 10)</span></span>
+                                                            <input type="number" min="0" max="40" value={lrMinQuality} onChange={e => setLrMinQuality(e.target.value)} style={{ padding: '4px 6px', width: '120px' }} />
+                                                        </label>
+                                                    </>
+                                                )}
+                                                <label style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                                    <span>Max Coverage <span style={{ color: '#999' }}>(default: 100, 0 = all reads)</span></span>
+                                                    <input type="number" min="0" step="10" value={lrMaxCoverage} onChange={e => setLrMaxCoverage(e.target.value)} style={{ padding: '4px 6px', width: '120px' }} />
                                                 </label>
                                             </div>
                                         )}
