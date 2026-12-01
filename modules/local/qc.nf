@@ -84,7 +84,9 @@ process SAMTOOLS_UNMAPPED {
     script:
     """
     samtools view -b -f 4 -o unmapped.bam ${bam}
-    samtools fastq unmapped.bam -o unmapped.fastq || true
+    # All reads to stdout: `samtools fastq -o` writes only READ1/READ2-flagged reads, which
+    # silently dropped every single-end (incl. long-read) sample. Paired reads stay interleaved.
+    samtools fastq unmapped.bam > unmapped.fastq || true
     [ -s unmapped.fastq ] || rm -f unmapped.fastq
     """
 
