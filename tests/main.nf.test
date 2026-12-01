@@ -84,6 +84,45 @@ nextflow_pipeline {
         }
     }
 
+    test("preview: long-read samplesheet builds (illumina + ont + hifi)") {
+        options "-preview"
+        when {
+            params {
+                outdir = "$outputDir"
+                input  = "${projectDir}/assets/test/samplesheet_longread.csv"
+            }
+        }
+        then { assert workflow.success }
+    }
+
+    test("preview: unknown platform is rejected") {
+        options "-preview"
+        when {
+            params {
+                outdir = "$outputDir"
+                input  = "${projectDir}/assets/test/samplesheet_badplatform.csv"
+            }
+        }
+        then {
+            assert workflow.failed
+            assert (workflow.stdout + workflow.stderr).any { it.contains("unknown platform 'minion'") }
+        }
+    }
+
+    test("preview: paired FASTQ on a long-read row is rejected") {
+        options "-preview"
+        when {
+            params {
+                outdir = "$outputDir"
+                input  = "${projectDir}/assets/test/samplesheet_longread_paired.csv"
+            }
+        }
+        then {
+            assert workflow.failed
+            assert (workflow.stdout + workflow.stderr).any { it.contains("take one FASTQ") }
+        }
+    }
+
     // ── -stub: wiring, task counts, output layout ───────────────────────────────
 
     test("stub: GATK, two samples, every sample reaches EMIT_RESULTS") {
@@ -151,6 +190,49 @@ nextflow_pipeline {
             assert ran("EMIT_RESULTS")    == 2
             assert ran("GATK_CALL")       == 0
             assert path("$outputDir/sampleA/results.json").json.variant_caller == "breseq"
+        }
+    }
+
+    test("stub: mixed samplesheet routes each sample by platform") {
+        // shortA -> GATK, ontB + hifiC -> long-read path; all three reach EMIT_RESULTS with
+        // the caller of their own path, and the GATK reference is still built once.
+        options "-stub"
+        when {
+            params {
+                outdir = "$outputDir"
+                input  = "${projectDir}/assets/test/samplesheet_longread.csv"
+            }
+        }
+        then {
+            def tasks = { proc -> workflow.trace.succeeded().findAll { it.name.startsWith("STRAINQC:${proc} ") }*.name.sort() }
+            assert workflow.success
+            assert tasks("BWA_MEM2_ALIGN")       == ["STRAINQC:BWA_MEM2_ALIGN (shortA)"]
+            assert tasks("LR_PREPARE_REFERENCE").size() == 1
+            assert tasks("MINIMAP2_ALIGN")       == ["STRAINQC:MINIMAP2_ALIGN (hifiC)", "STRAINQC:MINIMAP2_ALIGN (ontB)"]
+            assert tasks("CLAIR3").size()        == 2
+            assert tasks("SNIFFLES").size()      == 2
+            assert tasks("LR_VARIANT_EVIDENCE").size() == 2
+            assert tasks("EMIT_RESULTS").size()  == 3
+            assert path("$outputDir/shortA/results.json").json.variant_caller == "gatk"
+            assert path("$outputDir/ontB/results.json").json.variant_caller   == "clair3"
+            assert path("$outputDir/hifiC/results.json").json.variant_caller  == "clair3"
+        }
+    }
+
+    test("stub: long-read-only samplesheet skips the short-read path") {
+        options "-stub"
+        when {
+            params {
+                outdir = "$outputDir"
+                input  = "${projectDir}/assets/test/samplesheet_longread_only.csv"
+            }
+        }
+        then {
+            def ran = { proc -> workflow.trace.succeeded().count { it.name.startsWith("STRAINQC:${proc} ") } }
+            assert workflow.success
+            assert ran("PREPARE_REFERENCE") == 0       // no BWA/GATK index for long-read-only runs
+            assert ran("CLAIR3")            == 1
+            assert ran("EMIT_RESULTS")      == 1
         }
     }
 }

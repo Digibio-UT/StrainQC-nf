@@ -24,7 +24,8 @@ process EMIT_RESULTS {
           path(blast,        stageAs: 'blast_results.tsv'),
           path(evidence,     stageAs: 'evidence'),          // dir of per-variant JSON
           path(unmapped),                                   // 0..n FASTQ (names → unmapped_files)
-          path(cnv,          stageAs: 'cnv.json')           // CNVkit per-chrom CN (gatk + parent only)
+          path(cnv,          stageAs: 'cnv.json'),          // CNVkit per-chrom CN (gatk + parent only)
+          path(sv,           stageAs: 'sv.vcf')             // Sniffles2 SVs (long-read path only)
 
     output:
     tuple val(meta), path('results.json'), emit: results
@@ -32,13 +33,15 @@ process EMIT_RESULTS {
     path 'coverage.tsv',             optional: true         // re-published for the /coverage endpoint
 
     script:
-    def variant_arg  = params.variant_caller == 'gatk' ? "--vcf ${variant_src}"
-                                                        : "--breseq-dir ${variant_src}"
+    // meta.caller: which path produced this sample (gatk | breseq | clair3), set in the workflow.
+    def variant_arg  = meta.caller == 'breseq' ? "--breseq-dir ${variant_src}"
+                                               : "--vcf ${variant_src}"
+    def platform_arg = meta.platform && meta.platform != 'illumina' ? "--platform ${meta.platform}" : ''
     def unmapped_arg = unmapped ? "--unmapped ${unmapped}" : ''
     """
     emit_results.py \\
         --job-id ${meta.id} \\
-        --caller ${params.variant_caller} \\
+        --caller ${meta.caller} ${platform_arg} \\
         --polymorphism ${params.polymorphism_mode} \\
         --reference ${reference} --reference-gbk ${reference} \\
         ${variant_arg} \\
@@ -50,11 +53,12 @@ process EMIT_RESULTS {
         --evidence-dir evidence \\
         ${unmapped_arg} \\
         --cnv cnv.json \\
+        --sv-vcf sv.vcf \\
         --out results.json
     """
 
     stub:
     """
-    echo '{"job_id":"${meta.id}","status":"completed","variant_caller":"${params.variant_caller}","mutations":[]}' > results.json
+    echo '{"job_id":"${meta.id}","status":"completed","variant_caller":"${meta.caller}","mutations":[]}' > results.json
     """
 }

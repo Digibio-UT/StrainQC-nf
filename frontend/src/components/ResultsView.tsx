@@ -99,6 +99,7 @@ interface AnalysisResult {
     job_id: string;
     status: string;
     variant_caller?: string;
+    platform?: 'ont' | 'hifi';
     polymorphism_mode?: boolean;
     mutations?: Mutation[];
     contaminants?: Contaminant[];
@@ -263,6 +264,9 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
     const [status, setStatus] = useState<string>('loading');
     const [processingSteps, setProcessingSteps] = useState<Record<string, string>>({});
     const [results, setResults] = useState<AnalysisResult | null>(null);
+    // GATK and the long-read path (Clair3) both produce a VCF: read evidence is served by the
+    // /evidence endpoint and unmapped reads sit under gatk/. Only breseq has its own HTML tree.
+    const vcfCaller = results?.variant_caller === 'gatk' || results?.variant_caller === 'clair3';
     const [coverage, setCoverage] = useState<CoverageData[]>([]);
     const [features, setFeatures] = useState<GenomeFeature[]>([]);
     const [error, setError] = useState<string>('');
@@ -829,9 +833,11 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                             border: `1px solid ${results.variant_caller === 'gatk' ? '#a5d6a7' : '#90caf9'}`,
                             fontWeight: 600,
                         }}>
-                            {results.variant_caller === 'gatk' 
-                                ? (results.polymorphism_mode ? 'GATK Mutect2' : 'GATK') 
-                                : 'breseq'}
+                            {results.variant_caller === 'gatk'
+                                ? (results.polymorphism_mode ? 'GATK Mutect2' : 'GATK')
+                                : results.variant_caller === 'clair3'
+                                    ? `Clair3 + Sniffles2${results.platform ? ` (${results.platform === 'hifi' ? 'PacBio HiFi' : 'Nanopore'})` : ''}`
+                                    : 'breseq'}
                         </span>
                     )}
                 </div>
@@ -945,7 +951,7 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                             }} 
                         />
                     </div>
-                    {results?.variant_caller === 'gatk' && (
+                    {vcfCaller && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', backgroundColor: '#f5f5f5', padding: '5px 10px', borderRadius: '5px' }}>
                             <label style={{ fontSize: '0.85em', color: '#666', fontWeight: 500 }}>
                                 Min QUAL:
@@ -1270,7 +1276,7 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                         selectedVariantPos={selectedVariantPos}
                         jobId={jobId}
                         onEvidenceOpen={(url) => setEvidenceUrl(
-                            results?.variant_caller === 'gatk'
+                            vcfCaller
                                 ? `/api/v1/analysis/evidence/${jobId}?path=${encodeURIComponent(url)}`
                                 : `/results_files/${jobId}/breseq/output/${url}`
                         )}
@@ -1418,7 +1424,7 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                         {results.unmapped_files.map((file, idx) => (
                             <li key={idx} style={{ marginBottom: '8px' }}>
                                 <a 
-                                    href={`/results_files/${jobId}/${results.variant_caller === 'gatk' ? 'gatk' : 'breseq/data'}/${file}`}
+                                    href={`/results_files/${jobId}/${vcfCaller ? 'gatk' : 'breseq/data'}/${file}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     style={{ color: '#1976d2', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '8px' }}
@@ -1611,7 +1617,7 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                                                 <button 
                                                     key={i}
                                                     onClick={() => setEvidenceUrl(
-                                                        results.variant_caller === 'gatk'
+                                                        vcfCaller
                                                             ? `/api/v1/analysis/evidence/${jobId}?path=${encodeURIComponent(link.url)}`
                                                             : `/results_files/${jobId}/breseq/output/${link.url}`
                                                     )}

@@ -1,0 +1,23 @@
+# Long-read StrainQC-nf image (ONT / PacBio HiFi steps: minimap2, Clair3 + models, Sniffles2,
+# chopper, rasusa, seqkit). Built from the same environment file as the UT HPC conda env
+# (containers/longread.environment.yml), so both setups run the same tool versions.
+# Built + pushed to ghcr.io/digibio-ut/strainqc-longread by .github/workflows/build-container.yml.
+# Processes with the `longread` label use it via params.strainqc_longread_container.
+FROM mambaorg/micromamba:1.5.10
+
+COPY --chown=$MAMBA_USER:$MAMBA_USER longread.environment.yml /tmp/longread.environment.yml
+RUN micromamba install -y -n base -f /tmp/longread.environment.yml \
+    && micromamba clean --all --yes
+
+ENV PATH="/opt/conda/bin:$PATH" \
+    LC_ALL=C \
+    LANG=C
+
+# Fail the build early if a tool or a default Clair3 model is missing.
+RUN for t in samtools minimap2 run_clair3.sh sniffles chopper rasusa seqkit python3 ps; do \
+        command -v "$t" >/dev/null || { echo "MISSING: $t"; exit 1; }; \
+    done \
+    && M="$(dirname "$(command -v run_clair3.sh)")/models" \
+    && for m in r1041_e82_400bps_sup_v500 r1041_e82_400bps_sup_v430_bacteria_finetuned hifi_revio hifi_sequel2; do \
+        [ -d "$M/$m" ] || { echo "MISSING Clair3 model: $m"; exit 1; }; \
+    done

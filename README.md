@@ -1,7 +1,8 @@
 # StrainQC-nf
 
 Nextflow re-platform of the **StrainQC / Contamination Detection Platform** (DTU + UT DigiBio).
-Sequencing-based strain quality control: variant calling (**breseq** or **GATK**) + contamination
+Sequencing-based strain quality control: variant calling (**breseq** or **GATK** for Illumina;
+**Clair3 + Sniffles2** for Oxford Nanopore and PacBio HiFi long reads) + contamination
 detection (**Kraken2 / MASH / BLAST**). Portable across **UT HPC (Slurm), Seqera, and cloud** via
 Nextflow profiles + containers — replacing the working app's bespoke `worker.py`/`slurm_runner.py`
 SSH-and-sbatch executor.
@@ -27,9 +28,9 @@ production source of truth until this reaches parity.
   and also under Seqera Platform.
 
 ```
-main.nf                    entry: parse samplesheet, dispatch by --variant_caller
-workflows/strainqc.nf      wires the breseq | gatk paths → EMIT_RESULTS
-modules/local/*.nf         breseq · gatk · qc · contamination · report  (grounded in wrappers.py)
+main.nf                    entry: parse samplesheet, route each sample by platform / --variant_caller
+workflows/strainqc.nf      wires the breseq | gatk | long-read paths → EMIT_RESULTS
+modules/local/*.nf         breseq · gatk · longread · qc · contamination · report
 bin/emit_results.py        results.json assembler (port of parsers.py)  ← STUB
 conf/{base,test}.config    resources by label; CI test profile
 nextflow.config            params, container tags, execution profiles
@@ -44,7 +45,36 @@ nextflow run . -profile docker \
   --variant_caller gatk --ploidy 1 [--parent_sample <ancestor_id>]
 ```
 
-Samplesheet: `sample,fastq_1,fastq_2` (see [`assets/samplesheet.example.csv`](assets/samplesheet.example.csv)).
+Samplesheet: `sample,fastq_1,fastq_2[,platform][,clair3_model]` (see
+[`assets/samplesheet.example.csv`](assets/samplesheet.example.csv)).
+
+### Long reads (ONT / PacBio HiFi)
+
+Set `platform` to `ont` or `hifi` on a row (one FASTQ per long-read sample). Those samples go
+through the long-read path whatever `--variant_caller` says, so one samplesheet can mix
+platforms:
+
+```
+sample,fastq_1,fastq_2,platform,clair3_model
+evolved1,evolved1_R1.fastq.gz,evolved1_R2.fastq.gz,,
+evolved2_ont,evolved2.fastq.gz,,ont,r1041_e82_400bps_sup_v430_bacteria_finetuned
+evolved3_hifi,evolved3.hifi.fastq.gz,,hifi,
+```
+
+Steps: ONT reads ≥ `--lr_min_length` (2 kb) and ≥ `--lr_min_quality` (Q10) (chopper) →
+subsample to `--lr_max_coverage` (100x, rasusa) → minimap2 (`lr:hq` / `map-hifi`) →
+**Clair3** (SNPs / indels; haploid with `--ploidy 1`) + **Sniffles2** (SVs, `--all-contigs`) →
+coverage, read evidence, Kraken2/MASH and `results.json` as for short reads. Sniffles2's duplicate
+records (an inversion is reported as INV + breakends) are merged in the report.
+
+The Clair3 model must match the basecaller: set `clair3_model` per row or
+`--clair3_model_ont` / `--clair3_model_hifi`. Benchmarks and the reasoning behind every default:
+[`docs/longread_research.md`](docs/longread_research.md).
+
+Software: long-read steps (label `longread`) run in a second image,
+`ghcr.io/digibio-ut/strainqc-longread:<version>`, or under `-profile hpc_modules` in the
+`strainqc-longread` conda env. Both are built from
+[`containers/longread.environment.yml`](containers/longread.environment.yml).
 All parameters, with defaults and help, are in [`nextflow_schema.json`](nextflow_schema.json)
 (also what Seqera Platform builds its launch form from).
 
@@ -57,8 +87,8 @@ Profiles (combine with commas):
 | Laptop / server | `docker`, `apptainer`, `singularity`, `conda` |
 | Smoke test | `test` (tiny bundled dataset) |
 
-The default tool image is the published one for this release,
-`ghcr.io/digibio-ut/strainqc:<version>`.
+The default tool images are the published ones for this release,
+`ghcr.io/digibio-ut/strainqc:<version>` and, for long reads, `ghcr.io/digibio-ut/strainqc-longread:<version>`.
 
 ## Setup — reference databases (per site)
 

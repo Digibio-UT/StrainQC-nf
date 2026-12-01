@@ -156,3 +156,44 @@ def test_attach_evidence_links_by_mutation_key(tmp_path):
     er.attach_evidence_links_from_dir(muts, str(ev))
     assert muts[0]["evidence_links"] == [{"text": "reads", "url": "evidence/I_15.json"}]
     assert "evidence_links" not in muts[1]
+
+
+# ── long reads: structural variants + read stats ──────────────────────────────
+
+def test_parse_sv_vcf_merges_duplicate_records_and_drops_artefacts(fx):
+    """Sniffles2 reports an inversion as INV + breakends and can call the same deletion
+    twice; the report must show each event once. Non-PASS calls and whole-molecule DUPs
+    (circular chromosome / mitochondrion) are dropped."""
+    muts = er.parse_sv_vcf(str(fx / "sv_sniffles.vcf"), str(fx / "tiny.gbk"))
+    assert [(m["seq_id"], m["position"], m["type"]) for m in muts] == [
+        ("I", "12", "INV"), ("I", "20000", "DEL"), ("I", "50000", "INS"), ("I", "80000", "BND")]
+    inv, dele, ins, bnd = muts
+    assert inv["mutation"] == "inversion 80 bp" and inv["freq"] == "95.0%"
+    assert inv["gene"] == "ABC1–YAL002W (2 genes)"            # spans two loci: first–last
+    assert dele["mutation"] == "Δ2,000 bp" and "Supporting reads: 25" in dele["details"]
+    assert ins["mutation"] == "+1,443 bp"
+    assert bnd["mutation"] == "rearrangement, joined to II:30,000"
+    assert bnd["freq"] == "50.0%"                              # from FORMAT DR/DV when no VAF
+    for m in muts:
+        assert set(m) >= {"type", "seq_id", "position", "mutation", "freq", "annotation",
+                          "gene", "description", "details", "evidence_links"}
+
+
+def test_parse_sv_vcf_single_gene_gets_product(fx, tmp_path):
+    vcf = tmp_path / "one.vcf"
+    vcf.write_text("##contig=<ID=I,length=100000>\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+                   "I\t15\t.\tN\t<INS>\t60\tPASS\tSVTYPE=INS;SVLEN=60;SUPPORT=9\n")
+    (m,) = er.parse_sv_vcf(str(vcf), str(fx / "tiny.gbk"))
+    assert (m["gene"], m["annotation"]) == ("ABC1", "Abc1p test protein")
+
+
+def test_parse_sv_vcf_missing_file_returns_empty():
+    assert er.parse_sv_vcf("NO_FILE") == []
+
+
+def test_parse_flagstat_primary_counts_reads_not_alignments(fx):
+    """Long reads have many supplementary alignments; read_stats must count reads."""
+    assert er.parse_flagstat(str(fx / "flagstat_longread.txt"), primary=True) == {
+        "total_reads": 4000, "mapped_percentage": 97.5,
+        "unmapped_percentage": 2.5, "unmapped_reads": 100}
+    assert er.parse_flagstat(str(fx / "flagstat_longread.txt"))["total_reads"] == 5000

@@ -508,6 +508,130 @@ def parse_vcf(vcf_file_path: str, reference_gbk_path: str = None) -> List[Dict[s
     return mutations
 
 
+SV_MERGE_DIST = 1000   # bp: records this close are treated as one structural event
+
+
+def _genes_in(gene_lookup, seq_id: str, start: int, end: int) -> List[Dict[str, Any]]:
+    """GenBank gene/CDS features overlapping [start, end] on seq_id, one per locus. A locus is
+    usually a `gene` (name) plus a `CDS` (product) over the same span: merge them."""
+    sid, loci = _strip_version(seq_id), {}
+    for g in gene_lookup:
+        if _strip_version(g["seq_id"]) == sid and g["start"] <= end and start <= g["end"]:
+            cur = loci.setdefault((g["start"], g["end"]), dict(g))
+            for k in ("name", "locus_tag", "product"):
+                cur[k] = cur[k] or g[k]
+    return list(loci.values())
+
+
+def parse_sv_vcf(vcf_file_path: str, reference_gbk_path: str = None) -> List[Dict[str, Any]]:
+    """Structural variants (Sniffles2 / cuteSV VCF) -> the same mutation schema as parse_vcf.
+
+    Long-read SV callers report one event as several records: an inversion comes as an INV
+    plus up to three BND breakends, a mobile-element insertion as an INS plus BNDs. Without
+    merging, every inversion would appear four times in the report (docs/longread_research.md).
+    Rules: PASS only; among same-type calls within SV_MERGE_DIST keep the best-supported one;
+    drop BNDs within SV_MERGE_DIST of a kept non-BND call or of another kept BND (a breakend
+    pair on one chromosome is one event). Calls spanning >= 90% of a contig are dropped: on a
+    circular chromosome or the mitochondrion Sniffles2 reports the whole molecule as a DUP.
+    """
+    if not _present(vcf_file_path):
+        return []
+    recs, contig_len = [], {}
+    with open(vcf_file_path) as f:
+        for line in f:
+            if line.startswith("##contig="):
+                m = re.search(r"ID=([^,>]+).*length=(\d+)", line)
+                if m:
+                    contig_len[m.group(1)] = int(m.group(2))
+            if line.startswith("#"):
+                continue
+            c = line.rstrip("\n").split("\t")
+            if len(c) < 8 or c[6] not in ("PASS", "."):
+                continue
+            info = dict(kv.split("=", 1) if "=" in kv else (kv, "") for kv in c[7].split(";"))
+            svtype = info.get("SVTYPE") or c[4].strip("<>").split(":")[0]
+            pos = int(c[1])
+            end = int(info["END"]) if info.get("END", "").lstrip("-").isdigit() else pos
+            try:
+                svlen = abs(int(info.get("SVLEN", "0")))
+            except ValueError:
+                svlen = 0
+            if not svlen and svtype in ("DEL", "INV", "DUP"):
+                svlen = max(end - pos, 0)
+            if svtype in ("DEL", "INV", "DUP") and svlen >= 0.9 * contig_len.get(c[0], float("inf")):
+                continue
+            mate = re.search(r"[\[\]]([^:\[\]]+):(\d+)[\[\]]", c[4]) if svtype == "BND" else None
+            if mate and mate.group(1) == c[0]:          # intra-chromosomal breakend: mate = end
+                end = int(mate.group(2))
+                svlen = abs(end - pos)
+            freq = None
+            for k in ("VAF", "AF"):
+                try:
+                    freq = float(info[k]); break
+                except (KeyError, ValueError):
+                    pass
+            if freq is None and len(c) >= 10:
+                fmt = dict(zip(c[8].split(":"), c[9].split(":")))
+                try:
+                    dr, dv = int(fmt["DR"]), int(fmt["DV"])
+                    freq = dv / (dr + dv) if dr + dv else None
+                except (KeyError, ValueError):
+                    pass
+            try:
+                support = int(info.get("SUPPORT") or info.get("RE") or 0)
+            except ValueError:
+                support = 0
+            recs.append(dict(chrom=c[0], pos=pos, end=end, type=svtype, len=svlen,
+                             freq=freq, support=support, alt=c[4],
+                             mate=f"{mate.group(1)}:{int(mate.group(2)):,}" if mate else c[4]))
+
+    near = lambda a, b: a["chrom"] == b["chrom"] and min(
+        abs(a["pos"] - b["pos"]), abs(a["pos"] - b["end"]), abs(a["end"] - b["pos"])) <= SV_MERGE_DIST
+    kept: List[Dict[str, Any]] = []
+    for r in sorted((r for r in recs if r["type"] != "BND"), key=lambda r: -r["support"]):
+        if not any(k["type"] == r["type"] and near(k, r) for k in kept):
+            kept.append(r)
+    for r in sorted((r for r in recs if r["type"] == "BND"), key=lambda r: -r["support"]):
+        if not any(near(k, r) for k in kept):
+            kept.append(r)
+
+    gene_lookup = _parse_gbk_genes(reference_gbk_path) if reference_gbk_path else []
+    mutations = []
+    for r in sorted(kept, key=lambda r: (r["chrom"], r["pos"])):
+        n = r["len"]
+        mutation_str = {"DEL": f"Δ{n:,} bp", "INS": f"+{n:,} bp", "INV": f"inversion {n:,} bp",
+                        "DUP": f"duplication {n:,} bp"}.get(r["type"], f"rearrangement, joined to {r['mate']}")
+        span_end = r["end"] if r["type"] in ("DEL", "INV", "DUP") else r["pos"]
+        genes = _genes_in(gene_lookup, r["chrom"], r["pos"], span_end)
+        names = [g["name"] or g["locus_tag"] for g in genes if g["name"] or g["locus_tag"]]
+        if len(genes) == 1:
+            gene, annotation = (names[0] if names else "unknown"), genes[0]["product"]
+        elif genes:
+            label = names[0] if len(names) == 1 else (f"{names[0]}–{names[-1]}" if names else "")
+            gene, annotation = (f"{label} ({len(genes)} genes)" if label else f"{len(genes)} genes"), ""
+        else:
+            gene, annotation = "", ""
+        freq_str = f"{r['freq'] * 100:.1f}%" if r["freq"] is not None else "100%"
+        details = [mutation_str, f"Freq: {freq_str}", f"Supporting reads: {r['support']}"]
+        if r["type"] in ("DEL", "INV", "DUP"):
+            details.append(f"Span: {r['pos']:,}–{r['end']:,}")
+        if len(names) > 1:
+            details.append("Genes: " + ", ".join(names[:30]) + (" …" if len(names) > 30 else ""))
+        mutations.append({
+            "type": r["type"],
+            "seq_id": _strip_version(r["chrom"]),
+            "position": str(r["pos"]),
+            "mutation": mutation_str,
+            "freq": freq_str,
+            "annotation": annotation,
+            "gene": gene,
+            "description": f"structural variant, {r['support']} supporting reads",
+            "details": details,
+            "evidence_links": [],
+        })
+    return mutations
+
+
 def attach_evidence_links_from_dir(mutations: List[Dict[str, Any]], evidence_dir: str) -> None:
     """Rebuild the mutation-key -> evidence-json map by scanning a pre-computed evidence/
     directory (produced by the VARIANT_EVIDENCE process), then attach links in place.
@@ -601,11 +725,14 @@ def write_high_confidence_snps(mutations, coverage_path, out_csv) -> bool:
 # Assembly (ports PipelineManager.run() ordering / step bookkeeping)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def parse_flagstat(path: str) -> Dict[str, Any]:
-    """samtools flagstat text -> read_stats dict (GATK path)."""
+def parse_flagstat(path: str, primary: bool = False) -> Dict[str, Any]:
+    """samtools flagstat text -> read_stats dict (GATK and long-read paths).
+    primary=True counts reads, not alignments: long reads produce many supplementary
+    alignments, which "in total" / "mapped" include (samtools >= 1.13 prints primary lines)."""
     if not _present(path):
         return {}
     total = mapped = 0
+    p_total = p_mapped = None
     with open(path) as f:
         for line in f:
             m = re.match(r"(\d+)\s+\+\s+\d+\s+in total", line)
@@ -614,6 +741,14 @@ def parse_flagstat(path: str) -> Dict[str, Any]:
             m = re.match(r"(\d+)\s+\+\s+\d+\s+mapped\s", line)
             if m:
                 mapped = int(m.group(1))
+            m = re.match(r"(\d+)\s+\+\s+\d+\s+primary\s*$", line)
+            if m:
+                p_total = int(m.group(1))
+            m = re.match(r"(\d+)\s+\+\s+\d+\s+primary mapped\s", line)
+            if m:
+                p_mapped = int(m.group(1))
+    if primary and p_total is not None and p_mapped is not None:
+        total, mapped = p_total, p_mapped
     if total <= 0:
         return {}
     mapped_pct = round((mapped / total) * 100, 1)
@@ -635,6 +770,8 @@ def build_results(args) -> Dict[str, Any]:
     }
     if args.caller == "gatk":
         results["polymorphism_mode"] = str(args.polymorphism).lower() == "true"
+    if getattr(args, "platform", None):
+        results["platform"] = args.platform
 
     # ── mutations + read_stats (caller-specific) ─────────────────────────────
     if args.caller == "gatk":
@@ -644,6 +781,20 @@ def build_results(args) -> Dict[str, Any]:
         if args.evidence_dir and os.path.isdir(args.evidence_dir):
             results["steps"]["extract_read_evidence"] = "completed"
         rs = parse_flagstat(args.flagstat)
+        if rs:
+            results["read_stats"] = rs
+    elif args.caller == "clair3":   # long reads: Clair3 small variants + Sniffles2 SVs
+        mutations = parse_vcf(args.vcf, args.reference_gbk or args.reference)
+        results["steps"]["clair3"] = "completed"
+        attach_evidence_links_from_dir(mutations, args.evidence_dir)
+        if args.evidence_dir and os.path.isdir(args.evidence_dir):
+            results["steps"]["extract_read_evidence"] = "completed"
+        if _present(getattr(args, "sv_vcf", None)):
+            mutations += parse_sv_vcf(args.sv_vcf, args.reference_gbk or args.reference)
+            results["steps"]["sniffles"] = "completed"
+        else:
+            results["steps"]["sniffles"] = "skipped"
+        rs = parse_flagstat(args.flagstat, primary=True)
         if rs:
             results["read_stats"] = rs
     else:  # breseq
@@ -717,7 +868,8 @@ def build_results(args) -> Dict[str, Any]:
 def main():
     p = argparse.ArgumentParser(description="Assemble StrainQC results.json")
     p.add_argument("--job-id", required=True)
-    p.add_argument("--caller", required=True, choices=["breseq", "gatk"])
+    p.add_argument("--caller", required=True, choices=["breseq", "gatk", "clair3"])
+    p.add_argument("--platform", help="ont | hifi for long-read samples (→ results.platform)")
     p.add_argument("--polymorphism", default="false")
     p.add_argument("--reference", help="reference filename (→ results.reference_file)")
 
@@ -738,6 +890,7 @@ def main():
     p.add_argument("--blast")
     p.add_argument("--unmapped", nargs="*", default=[])
     p.add_argument("--cnv", help="CNVkit summary JSON (bin/summarize_cnv.py); optional")
+    p.add_argument("--sv-vcf", help="structural-variant VCF (Sniffles2; long-read path); optional")
     p.add_argument("--out", default="results.json")
     args = p.parse_args()
 

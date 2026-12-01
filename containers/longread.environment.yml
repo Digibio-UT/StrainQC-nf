@@ -1,0 +1,22 @@
+# Long-read tool stack (issue #13): ONT and PacBio HiFi.
+# Single source for both the UT HPC conda env (`strainqc-longread`, used by -profile hpc_modules)
+# and the long-read container image (containers/Dockerfile.longread, used by docker / apptainer /
+# Azure). Versions are the ones validated in docs/longread_research.md.
+#   HPC:  conda env create -n strainqc-longread -f containers/longread.environment.yml
+name: strainqc-longread
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - procps-ng          # Nextflow task metrics (`ps`)
+  - python>=3.9        # bin/gbk_to_fasta.py
+  - samtools=1.24
+  - minimap2=2.31      # lr:hq preset needs >= 2.27
+  - clair3=2.0.6       # small variants; ships the ONT / HiFi models under bin/models
+  - sniffles=2.8.1     # structural variants (always run with --all-contigs)
+  - chopper=0.15       # ONT length / quality filter
+  - rasusa=5.1.1       # coverage cap
+  - seqkit=2.14        # read statistics
+  # Not used by the pipeline yet; kept for the assembly / SV cross-check work (benchmarks).
+  - cutesv=2.1.4
+  - flye=2.9.7

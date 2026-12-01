@@ -110,7 +110,7 @@ process VARIANT_EVIDENCE {
     mkdir -p evidence
     extract_evidence.py --bam ${bam} --ref ${fasta} --vcf ${vcf} \\
         --window ${params.evidence_window} --max-reads ${params.evidence_max_reads} \\
-        --out evidence
+        --out evidence ${task.ext.args ?: ''}
     """
 
     stub:

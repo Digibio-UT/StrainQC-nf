@@ -12,7 +12,7 @@ Region/reference lookups use the RAW VCF CHROM (must match BAM/reference contig 
 `mutation_key` uses the version-stripped seq_id so it matches results.json mutation keys.
 
 Requires `samtools` on PATH (provided by the hpc_modules beforeScript / the process container).
-Usage: extract_evidence.py --bam x.bam --ref reference.fasta --vcf x.vcf --out evidence [--window 75] [--max-reads 80]
+Usage: extract_evidence.py --bam x.bam --ref reference.fasta --vcf x.vcf --out evidence [--window 75] [--max-reads 80] [--clip-reads]
 """
 import argparse
 import json
@@ -110,8 +110,62 @@ def _build_aligned(seq: str, qual: str, cigar: str, ref_seq: str, ref_start: int
             "mismatches": mismatches, "insertions": insertions, "deletions": deletions}
 
 
+def _build_aligned_clipped(seq: str, qual: str, cigar: str, ref_full: str, fetch_start: int,
+                           pos: int, wstart: int, wend: int) -> Dict[str, Any]:
+    """Like _build_aligned, but only for reference positions wstart..wend (long reads).
+
+    A 10-15 kb long read would otherwise be written out base by base for every variant window
+    it overlaps; with thousands of variants that is tens of GB of JSON. CIGAR operations outside
+    the window are skipped arithmetically. Deletions keep their full position/length so the
+    support check still sees a deletion that starts before the window.
+    """
+    aref, aread, aqual = [], [], []
+    mismatches, insertions, deletions = [], [], []
+    has_qual = qual not in ("", "*")
+    refb = lambda x: ref_full[x - fetch_start] if 0 <= x - fetch_start < len(ref_full) else "N"
+    si, r = 0, pos                                     # read index, 1-based reference position
+    first = last = s_first = s_last = None
+    for length, op in _decode_cigar(cigar):
+        if r > wend + 1 and op not in {"S", "H", "P"}:
+            break
+        if op in {"M", "=", "X"}:
+            for x in range(max(r, wstart), min(r + length - 1, wend) + 1):
+                k = si + (x - r)
+                rb, rf = (seq[k] if k < len(seq) else "N"), refb(x)
+                qv = ord(qual[k]) - 33 if has_qual and k < len(qual) else None
+                aref.append(rf); aread.append(rb); aqual.append(qv)
+                if rb.upper() != rf.upper():
+                    mismatches.append({"position": x, "ref": rf, "alt": rb, "quality": qv})
+                first = x if first is None else first; last = x
+                s_first = k if s_first is None else s_first; s_last = k
+            si += length; r += length
+        elif op == "I":
+            if wstart <= r - 1 <= wend:
+                inserted = seq[si:si + length]
+                iq = [ord(c) - 33 for c in qual[si:si + length]] if has_qual else []
+                insertions.append({"position": r - 1, "sequence": inserted, "qualities": iq})
+                aref.extend(["-"] * length); aread.extend(list(inserted)); aqual.extend(iq or [None] * length)
+            si += length
+        elif op in {"D", "N"}:
+            a, b = max(r, wstart), min(r + length - 1, wend)
+            if a <= b:
+                deletions.append({"position": r, "sequence": "".join(refb(x) for x in range(a, b + 1)),
+                                  "length": length})
+                aref.extend(refb(x) for x in range(a, b + 1))
+                aread.extend(["-"] * (b - a + 1)); aqual.extend([None] * (b - a + 1))
+                first = a if first is None else first; last = b
+            r += length
+        elif op == "S":
+            si += length
+    sl = slice(s_first, s_last + 1) if s_first is not None else slice(0, 0)
+    return {"aligned_ref": "".join(aref), "aligned_read": "".join(aread), "aligned_qual": aqual,
+            "mismatches": mismatches, "insertions": insertions, "deletions": deletions,
+            "start": first, "end": last, "sequence": seq[sl],
+            "qualities": [ord(c) - 33 for c in qual[sl]] if has_qual else []}
+
+
 def extract(bam: str, ref: str, variants: List[Dict[str, Any]], out_dir: str,
-            window: int, max_reads: int) -> None:
+            window: int, max_reads: int, clip_reads: bool = False) -> None:
     os.makedirs(out_dir, exist_ok=True)
     by_chrom: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for v in variants:
@@ -148,8 +202,18 @@ def extract(bam: str, ref: str, variants: List[Dict[str, Any]], out_dir: str,
                 if len(p) < 11:
                     continue
                 flag, pos, mapq, cigar, seq, qual = int(p[1]), int(p[3]), int(p[4]), p[5], p[9], p[10]
-                ref_for = ref_full[max(0, pos - fetch_start):]
-                al = _build_aligned(seq, qual, cigar, ref_for, pos)
+                if clip_reads:
+                    if seq == "*" or flag & 0x100:     # secondary alignment: minimap2 stores no SEQ
+                        continue
+                    al = _build_aligned_clipped(seq, qual, cigar, ref_full, fetch_start, pos, start, end)
+                    if al["start"] is None:
+                        continue                       # read only overlaps the window with an insertion/clip
+                    r_start, r_end, r_seq, r_qual = al["start"], al["end"], al["sequence"], al["qualities"]
+                else:
+                    ref_for = ref_full[max(0, pos - fetch_start):]
+                    al = _build_aligned(seq, qual, cigar, ref_for, pos)
+                    r_start, r_seq, r_qual = pos, seq, [ord(c) - 33 for c in qual]
+                    r_end = pos + len(al["aligned_ref"].replace("-", "")) - 1
                 supported, refkeys = [], []
                 mm = {i["position"]: i["alt"] for i in al["mismatches"]}
                 ins_pos = {i["position"] for i in al["insertions"]}
@@ -164,7 +228,7 @@ def extract(bam: str, ref: str, variants: List[Dict[str, Any]], out_dir: str,
                         rb = mm.get(position)
                         if alt_base and rb and rb.upper() == alt_base.upper():
                             supported.append(key); alt_support[key] += 1
-                        elif pos <= position < pos + len(seq):
+                        elif (r_start <= position <= r_end) if clip_reads else (pos <= position < pos + len(seq)):
                             refkeys.append(key); ref_support[key] += 1
                     elif mtype == "INS":
                         if position in ins_pos or (position - 1) in ins_pos:
@@ -174,9 +238,9 @@ def extract(bam: str, ref: str, variants: List[Dict[str, Any]], out_dir: str,
                             supported.append(key); alt_support[key] += 1
                 reads.append({
                     "name": p[0], "flag": flag, "strand": "-" if flag & 16 else "+",
-                    "start": pos, "end": pos + len(al["aligned_ref"].replace("-", "")) - 1,
-                    "mapq": mapq, "cigar": cigar, "sequence": seq,
-                    "qualities": [ord(c) - 33 for c in qual],
+                    "start": r_start, "end": r_end,
+                    "mapq": mapq, "cigar": cigar, "sequence": r_seq,
+                    "qualities": r_qual,
                     "aligned_ref": al["aligned_ref"], "aligned_read": al["aligned_read"],
                     "aligned_qual": al["aligned_qual"], "mismatches": al["mismatches"],
                     "insertions": al["insertions"], "deletions": al["deletions"],
@@ -212,10 +276,12 @@ def main():
     ap.add_argument("--out", default="evidence")
     ap.add_argument("--window", type=int, default=75)
     ap.add_argument("--max-reads", type=int, default=80)
+    ap.add_argument("--clip-reads", action="store_true",
+                    help="store only the part of each read inside the window (long reads)")
     args = ap.parse_args()
 
     variants = parse_vcf_variants(args.vcf)
-    extract(args.bam, args.ref, variants, args.out, args.window, args.max_reads)
+    extract(args.bam, args.ref, variants, args.out, args.window, args.max_reads, args.clip_reads)
     print(f"[extract_evidence] {len(variants)} variants -> {args.out}/", file=sys.stderr)
 
 
