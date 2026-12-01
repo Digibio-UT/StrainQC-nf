@@ -197,3 +197,13 @@ def test_parse_flagstat_primary_counts_reads_not_alignments(fx):
         "total_reads": 4000, "mapped_percentage": 97.5,
         "unmapped_percentage": 2.5, "unmapped_reads": 100}
     assert er.parse_flagstat(str(fx / "flagstat_longread.txt"))["total_reads"] == 5000
+
+
+def test_contaminants_as_share_of_all_reads():
+    """6 unmapped long reads, 5 classified: Kraken2 says 83%, of 11,671 reads it is 0.043%."""
+    cont = [{"name": "Parageobacillus", "rank": "G", "percentage": 83.33, "reads": 5}]
+    er.contaminants_as_share_of_all_reads(cont, 11671)
+    assert cont[0]["percentage"] == 0.043 and cont[0]["percentage_of_input"] == 83.33
+    untouched = [{"name": "x", "rank": "S", "percentage": 50.0, "reads": 1}]
+    er.contaminants_as_share_of_all_reads(untouched, 0)            # no read count: leave as is
+    assert untouched[0] == {"name": "x", "rank": "S", "percentage": 50.0, "reads": 1}

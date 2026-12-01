@@ -89,6 +89,9 @@ def test_gatk_full_contract(fx, tmp_path, run_bin, load_json, gatk_inputs):
     assert (tmp_path / "high_confidence_snps.csv").exists()
     assert res["steps"]["haplotype_caller"] == "completed"
     assert res["steps"]["kraken"] == "completed" and res["steps"]["cnv"] == "completed"
+    # Kraken2 ran on unmapped reads: abundance is re-expressed as % of all 1000 reads
+    ecoli = next(c for c in res["contaminants"] if c["name"] == "Escherichia coli")
+    assert ecoli["percentage"] == 60.0 and ecoli["percentage_of_input"] == 60.0   # 600 / 1000 reads
     assert res["aneuploidy"][0]["seq_id"] == "I"
     linked = [m for m in res["mutations"] if m["evidence_links"]]
     assert [(m["seq_id"], m["position"]) for m in linked] == [("I", "15")]

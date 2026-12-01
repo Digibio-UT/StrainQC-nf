@@ -74,8 +74,9 @@ interface Mutation {
 interface Contaminant {
     name: string;
     rank: string;
-    percentage: number;
+    percentage: number;            // % of all sequenced reads
     reads: number;
+    percentage_of_input?: number;  // Kraken2's own % (of the unmapped reads it classified)
 }
 
 interface BlastHit {
@@ -1533,14 +1534,16 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                 <div style={{ marginBottom: '30px' }}>
                     <h3 style={{ color: '#d32f2f' }}>Detected Contaminants (Kraken2)</h3>
                     <p style={{ fontSize: '0.9em', color: '#666' }}>
-                        Taxonomic classification of unmapped reads.
+                        {vcfCaller
+                            ? 'Taxonomic classification of the reads that did not map to the reference. Share is the percentage of all sequenced reads.'
+                            : 'Taxonomic classification of all reads. Share is the percentage of all sequenced reads.'}
                     </p>
                     <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '10px' }}>
                         <thead>
                             <tr style={{ backgroundColor: '#f2f2f2' }}>
                                 <th style={{ padding: '8px', border: '1px solid #ddd' }}>Organism</th>
                                 <th style={{ padding: '8px', border: '1px solid #ddd' }}>Rank</th>
-                                <th style={{ padding: '8px', border: '1px solid #ddd' }}>Abundance</th>
+                                <th style={{ padding: '8px', border: '1px solid #ddd' }}>% of all reads</th>
                                 <th style={{ padding: '8px', border: '1px solid #ddd' }}>Reads</th>
                             </tr>
                         </thead>
@@ -1549,7 +1552,10 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                                 <tr key={idx}>
                                     <td style={{ padding: '8px', border: '1px solid #ddd' }}>{c.name}</td>
                                     <td style={{ padding: '8px', border: '1px solid #ddd' }}>{c.rank}</td>
-                                    <td style={{ padding: '8px', border: '1px solid #ddd' }}>{c.percentage}%</td>
+                                    <td style={{ padding: '8px', border: '1px solid #ddd' }}
+                                        title={c.percentage_of_input !== undefined ? `${c.percentage_of_input}% of the unmapped reads` : undefined}>
+                                        {c.percentage}%
+                                    </td>
                                     <td style={{ padding: '8px', border: '1px solid #ddd' }}>{c.reads}</td>
                                 </tr>
                             ))}

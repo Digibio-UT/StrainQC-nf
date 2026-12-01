@@ -279,6 +279,21 @@ def parse_kraken_report(report_file_path: str) -> List[Dict[str, Any]]:
     return results
 
 
+def contaminants_as_share_of_all_reads(contaminants: List[Dict[str, Any]], total_reads: int) -> None:
+    """Re-express Kraken2 abundances as % of ALL sequenced reads (in place).
+
+    On the GATK and long-read paths Kraken2 classifies only the unmapped reads, so its own
+    percentages are shares of that small remainder: 5 classified reads out of 6 unmapped long
+    reads showed up as "83% Parageobacillus" for a sample of 11,671 reads. The Kraken2 share is
+    kept as `percentage_of_input`; `percentage` becomes reads / total_reads.
+    """
+    if not total_reads:
+        return
+    for c in contaminants:
+        c["percentage_of_input"] = c["percentage"]
+        c["percentage"] = round(100.0 * c["reads"] / total_reads, 3)
+
+
 def parse_blast_results(result_file_path: str) -> List[Dict[str, Any]]:
     """Parse BLAST outfmt-6 (+stitle), aggregate hits by organism title.
 
@@ -853,6 +868,10 @@ def build_results(args) -> Dict[str, Any]:
     # unmapped_files — the old unmapped-gated logic wrongly dropped the breseq report.)
     if _present(args.kraken):
         results["contaminants"] = parse_kraken_report(args.kraken)
+        # GATK / long reads: Kraken2 saw only the unmapped reads (breseq: all reads already).
+        if args.caller in ("gatk", "clair3") and results.get("read_stats"):
+            contaminants_as_share_of_all_reads(results["contaminants"],
+                                               results["read_stats"]["total_reads"])
         results["steps"]["kraken"] = "completed"
     elif _present(args.blast):
         hits = parse_blast_results(args.blast)
