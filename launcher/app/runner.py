@@ -12,6 +12,7 @@ from typing import Dict, List, Optional
 
 from app.config import settings
 from app import seqera_runner
+from app.samplesheet import samplesheet_text
 
 # In-memory job registry. Enough for a single-lab launcher; a shared instance would
 # persist this (DB) — see the auth/multi-tenancy strategy question.
@@ -25,7 +26,9 @@ _FORWARD_OPTS = {
     "breseq_consensus_min_cov_each_strand", "breseq_targeted_sequencing",
     "gatk_min_base_quality", "gatk_min_mapping_quality", "gatk_max_reads_per_align_start",
     "gatk_dont_use_soft_clipped", "gatk_call_conf", "gatk_callable_depth",
+    "lr_min_length", "lr_min_quality", "lr_max_coverage",
 }
+# `platform` and `clair3_model` are samplesheet columns, not pipeline parameters.
 
 
 def resolve_upload(file_id: str) -> Optional[Path]:
@@ -68,22 +71,27 @@ def _seqera_params(options: dict) -> dict:
     return params
 
 
-def _write_samplesheet(job_id: str, read_paths: List[Path], launch_dir: Path) -> Path:
+def _write_samplesheet(job_id: str, read_paths: List[Path], launch_dir: Path, options: dict) -> Path:
     sheet = launch_dir / "samplesheet.csv"
-    r1 = str(read_paths[0])
-    r2 = str(read_paths[1]) if len(read_paths) > 1 else ""
-    sheet.write_text(f"sample,fastq_1,fastq_2\n{job_id},{r1},{r2}\n")
+    sheet.write_text(samplesheet_text(job_id, [str(p) for p in read_paths],
+                                      options.get("platform"), options.get("clair3_model")))
     return sheet
 
 
 def start_job(job_id: str, read_paths: List[Path], reference: Path, options: dict) -> dict:
-    """Launch `nextflow run` for a job as a detached-ish background subprocess."""
+    """Launch `nextflow run` for a job as a detached-ish background subprocess.
+    Raises ValueError for a samplesheet the pipeline would reject (wrong platform / file count)."""
+    options = options or {}
+    # Validate before creating any job directory or contacting Seqera.
+    samplesheet_text(job_id, [str(p) for p in read_paths], options.get("platform"), options.get("clair3_model"))
     if _seqera():
-        return seqera_runner.start_job(job_id, read_paths, reference, _seqera_params(options))
+        return seqera_runner.start_job(job_id, read_paths, reference, _seqera_params(options),
+                                       platform=options.get("platform"),
+                                       clair3_model=options.get("clair3_model"))
     settings.ensure_dirs()
     launch_dir = settings.RESULTS_DIR / job_id / "_nf"
     launch_dir.mkdir(parents=True, exist_ok=True)
-    sheet = _write_samplesheet(job_id, read_paths, launch_dir)
+    sheet = _write_samplesheet(job_id, read_paths, launch_dir, options)
 
     cmd = [
         settings.NEXTFLOW_BIN, "run", str(settings.PIPELINE_DIR),
@@ -96,7 +104,6 @@ def start_job(job_id: str, read_paths: List[Path], reference: Path, options: dic
     ]
     # sample name == job_id, so publishDir ${outdir}/${meta.id} == RESULTS_DIR/<job_id>
 
-    options = options or {}
     for key in _FORWARD_OPTS:
         if key in options and options[key] is not None:
             val = options[key]

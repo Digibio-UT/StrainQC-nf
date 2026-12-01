@@ -8,7 +8,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "feat/**", "fix/**"]
+    branches: [main, "feat/**", "feature/**", "fix/**"]
   pull_request:
   workflow_dispatch:
 
