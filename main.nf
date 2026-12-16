@@ -16,7 +16,40 @@ nextflow.enable.dsl = 2
 
 include { STRAINQC } from './workflows/strainqc.nf'
 
+// Many settings are written into the shell scripts of the tasks, so a value such as
+// "1; some command" would run on the compute node. Stop before any task starts unless every
+// number and true/false setting fits nextflow_schema.json. Values can arrive as text (--ploidy 2),
+// so their text form is compared.
+def checkSettings(settings, schemaFile) {
+    def schema = new groovy.json.JsonSlurper().parseText(schemaFile.text)
+    schema['$defs'].each { group, section ->
+        section.properties.each { name, rule ->
+            def text    = settings[name].toString()
+            def problem = null
+            if (rule.type == 'boolean') {
+                if (!(text in ['true', 'false'])) problem = 'must be true or false'
+            }
+            else if (rule.type in ['integer', 'number']) {
+                def isNumber = rule.type == 'integer' ? text ==~ /-?[0-9]+/
+                                                      : text ==~ /-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?/
+                if (!isNumber)
+                    problem = rule.type == 'integer' ? 'must be a whole number' : 'must be a number'
+                else if (rule.minimum != null && new BigDecimal(text) < rule.minimum)
+                    problem = "must be at least ${rule.minimum}"
+                else if (rule.maximum != null && new BigDecimal(text) > rule.maximum)
+                    problem = "must be at most ${rule.maximum}"
+            }
+            // Text settings that reach a script: same rule as clair3_model in the samplesheet.
+            else if (name.startsWith('clair3_model')) {
+                if (!(text ==~ /[A-Za-z0-9._\/+-]+/)) problem = 'may only contain letters, digits and . _ / + -'
+            }
+            if (problem) error "Invalid setting --${name}: ${problem}"
+        }
+    }
+}
+
 workflow {
+    checkSettings(params, file("${projectDir}/nextflow_schema.json"))
     if (!params.input)     error "Provide --input <samplesheet.csv>"
     if (!params.reference) error "Provide --reference <genome.gbk|.fasta>"
     if (!(params.variant_caller in ['gatk', 'breseq']))

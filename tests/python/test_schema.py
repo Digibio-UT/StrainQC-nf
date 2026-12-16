@@ -118,6 +118,17 @@ def test_launcher_only_forwards_known_params():
     assert forwarded <= set(PROPS), f"launcher forwards unknown params: {forwarded - set(PROPS)}"
 
 
+def test_text_settings_do_not_reach_task_scripts_unchecked():
+    """main.nf checks all numbers and true/false settings. A text setting written into a task script
+    would let its value run as a command, so a new one must be added to checkSettings first."""
+    checked_text = {"clair3_model_ont", "clair3_model_hifi"}
+    not_in_script = {"outdir",                       # publishDir
+                     "strainqc_longread_container", "hpc_longread_pre_command"}   # comments
+    for nf in sorted((REPO / "modules").rglob("*.nf")):
+        for name in set(re.findall(r"params\.(\w+)", nf.read_text())) - checked_text - not_in_script - {"parent_sample"}:
+            assert PROPS[name]["type"] in ("integer", "number", "boolean"), f"{nf.name}: params.{name}"
+
+
 # ── samplesheet schema ─────────────────────────────────────────────────────────
 
 def _rows(name):

@@ -38,6 +38,57 @@ nextflow_pipeline {
         }
     }
 
+    test("preview: a command in a whole-number setting is rejected") {
+        options "-preview"
+        when { params { outdir = "$outputDir"; ploidy = "1; echo x" } }
+        then {
+            assert workflow.failed
+            assert (workflow.stdout + workflow.stderr).any { it.contains("Invalid setting --ploidy") }
+        }
+    }
+
+    test("preview: a command substitution in a number setting is rejected") {
+        options "-preview"
+        when { params { outdir = "$outputDir"; gatk_call_conf = '30$(echo x)' } }
+        then {
+            assert workflow.failed
+            assert (workflow.stdout + workflow.stderr).any { it.contains("Invalid setting --gatk_call_conf") }
+        }
+    }
+
+    test("preview: a command in a true/false setting is rejected") {
+        options "-preview"
+        when { params { outdir = "$outputDir"; polymorphism_mode = "true; echo x" } }
+        then {
+            assert workflow.failed
+            assert (workflow.stdout + workflow.stderr).any { it.contains("Invalid setting --polymorphism_mode") }
+        }
+    }
+
+    test("preview: a command in a model name is rejected") {
+        options "-preview"
+        when { params { outdir = "$outputDir"; clair3_model_ont = "model; echo x" } }
+        then {
+            assert workflow.failed
+            assert (workflow.stdout + workflow.stderr).any { it.contains("Invalid setting --clair3_model_ont") }
+        }
+    }
+
+    test("preview: a value outside the limits is rejected") {
+        options "-preview"
+        when { params { outdir = "$outputDir"; breseq_polymorphism_frequency_cutoff = 1.5 } }
+        then {
+            assert workflow.failed
+            assert (workflow.stdout + workflow.stderr).any { it.contains("Invalid setting --breseq_polymorphism_frequency_cutoff") }
+        }
+    }
+
+    test("preview: valid settings given as text are accepted") {
+        options "-preview"
+        when { params { outdir = "$outputDir"; ploidy = "2"; gatk_call_conf = "30.5"; polymorphism_mode = "true" } }
+        then { assert workflow.success }
+    }
+
     test("preview: --parent_sample not in the samplesheet is rejected") {
         options "-preview"
         when {
