@@ -12,6 +12,7 @@ from typing import Dict, List, Optional
 
 from app.config import settings
 from app import seqera_runner
+from app.job_settings import checked_settings
 from app.samplesheet import samplesheet_text
 
 # In-memory job registry. Enough for a single-lab launcher; a shared instance would
@@ -62,8 +63,9 @@ def _seqera() -> bool:
 
 def _seqera_params(options: dict) -> dict:
     """The same forwarded options as the local `--key value` flags, as Launchpad parameters.
-    Contamination DBs are passed as given: in Seqera mode they are object-storage paths."""
-    params = {k: v for k, v in (options or {}).items() if k in _FORWARD_OPTS and v is not None}
+    Contamination DBs are passed as given: in Seqera mode they are object-storage paths.
+    Raises ValueError for a value that does not fit nextflow_schema.json."""
+    params = checked_settings(options, _FORWARD_OPTS)
     if settings.KRAKEN2_DB:
         params["kraken2_db"] = settings.KRAKEN2_DB
     if settings.MASH_DB:
@@ -80,10 +82,12 @@ def _write_samplesheet(job_id: str, read_paths: List[Path], launch_dir: Path, op
 
 def start_job(job_id: str, read_paths: List[Path], reference: Path, options: dict) -> dict:
     """Launch `nextflow run` for a job as a detached-ish background subprocess.
-    Raises ValueError for a samplesheet the pipeline would reject (wrong platform / file count)."""
+    Raises ValueError for a samplesheet the pipeline would reject (wrong platform / file count)
+    or a setting that does not fit nextflow_schema.json."""
     options = options or {}
     # Validate before creating any job directory or contacting Seqera.
     samplesheet_text(job_id, [str(p) for p in read_paths], options.get("platform"), options.get("clair3_model"))
+    forwarded = checked_settings(options, _FORWARD_OPTS)
     if _seqera():
         return seqera_runner.start_job(job_id, read_paths, reference, _seqera_params(options),
                                        platform=options.get("platform"),
@@ -104,12 +108,10 @@ def start_job(job_id: str, read_paths: List[Path], reference: Path, options: dic
     ]
     # sample name == job_id, so publishDir ${outdir}/${meta.id} == RESULTS_DIR/<job_id>
 
-    for key in _FORWARD_OPTS:
-        if key in options and options[key] is not None:
-            val = options[key]
-            if isinstance(val, bool):
-                val = "true" if val else "false"
-            cmd += [f"--{key}", str(val)]
+    for key, val in forwarded.items():
+        if isinstance(val, bool):
+            val = "true" if val else "false"
+        cmd += [f"--{key}", str(val)]
 
     # Reference DBs for contamination detection — only if configured and present on disk.
     if settings.KRAKEN2_DB and os.path.exists(settings.KRAKEN2_DB):
