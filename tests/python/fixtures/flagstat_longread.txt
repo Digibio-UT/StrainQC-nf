@@ -1,0 +1,8 @@
+5000 + 0 in total (QC-passed reads + QC-failed reads)
+4000 + 0 primary
+0 + 0 secondary
+1000 + 0 supplementary
+0 + 0 duplicates
+0 + 0 primary duplicates
+4900 + 0 mapped (98.00% : N/A)
+3900 + 0 primary mapped (97.50% : N/A)

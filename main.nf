@@ -7,7 +7,10 @@
  *       --input samplesheet.csv --reference ref.gbk \
  *       --variant_caller gatk --ploidy 1
  *
- * Samplesheet CSV columns: sample,fastq_1,fastq_2   (fastq_2 optional for single-end)
+ * Samplesheet CSV columns: sample,fastq_1[,fastq_2][,platform][,clair3_model]
+ *   fastq_2       optional (paired-end Illumina)
+ *   platform      illumina (default) | ont | hifi   (aliases: nanopore, pacbio)
+ *   clair3_model  optional per-sample Clair3 model for long reads (default by platform)
  */
 nextflow.enable.dsl = 2
 
@@ -39,6 +42,27 @@ workflow {
             log.warn "--parent_sample is set but CNV calling runs only on the GATK path; it is ignored for '${params.variant_caller}'"
     }
 
+    // Sequencing platform per row: short reads go to breseq/GATK (--variant_caller), long reads
+    // to the long-read path. Normalise aliases and reject anything we cannot route.
+    def PLATFORMS = ['': 'illumina', 'illumina': 'illumina', 'ont': 'ont', 'nanopore': 'ont',
+                     'hifi': 'hifi', 'pacbio': 'hifi', 'pacbio_hifi': 'hifi']
+    def platformOf = { row -> PLATFORMS[(row.platform ?: '').trim().toLowerCase()] }
+    rows.each { row ->
+        if (platformOf(row) == null)
+            error "Sample '${row.sample}': unknown platform '${row.platform}' (use illumina, ont or hifi)"
+        if (platformOf(row) != 'illumina' && row.fastq_2)
+            error "Sample '${row.sample}': long reads (${platformOf(row)}) take one FASTQ; leave fastq_2 empty"
+        // The model name is substituted into the CLAIR3 bash script, so allow only plain
+        // names / paths (nf-schema's pattern in assets/schema_input.json is not enforced at run time).
+        if (row.clair3_model && !(row.clair3_model ==~ /[A-Za-z0-9._\/+-]+/))
+            error "Sample '${row.sample}': clair3_model '${row.clair3_model}' may only contain letters, digits and . _ / + -"
+    }
+    def run_short = rows.any { platformOf(it) == 'illumina' }
+    def run_long  = rows.any { platformOf(it) != 'illumina' }
+    def parentRow = params.parent_sample ? rows.find { it.sample == params.parent_sample } : null
+    if (parentRow && platformOf(parentRow) != 'illumina')
+        log.warn "--parent_sample '${params.parent_sample}' is a long-read sample; CNV calling runs only on the GATK path and is skipped"
+
     // Parse rows → [ meta, [reads] ]. Read paths may be absolute, a URL, or relative to the
     // samplesheet's own directory (keeps bundled test fixtures portable).
     def resolveRead = { p ->
@@ -48,7 +72,7 @@ workflow {
     ch_reads = Channel
         .fromList(rows)
         .map { row ->
-            def meta  = [ id: row.sample ]
+            def meta  = [ id: row.sample, platform: platformOf(row), clair3_model: row.clair3_model ?: null ]
             def reads = row.fastq_2 ? [ resolveRead(row.fastq_1), resolveRead(row.fastq_2) ]
                                     : [ resolveRead(row.fastq_1) ]
             [ meta, reads ]
@@ -56,7 +80,7 @@ workflow {
 
     ch_reference = file(params.reference, checkIfExists: true)
 
-    STRAINQC(ch_reads, ch_reference)
+    STRAINQC(ch_reads, ch_reference, run_short, run_long)
 }
 
 workflow.onComplete {

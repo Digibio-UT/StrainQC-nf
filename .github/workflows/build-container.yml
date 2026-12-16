@@ -1,6 +1,8 @@
 name: build-container
 
-# Build the all-in-one StrainQC image and push it to GitHub Container Registry (ghcr.io).
+# Build the StrainQC images and push them to GitHub Container Registry (ghcr.io):
+#   strainqc           all-in-one short-read image   (containers/Dockerfile)
+#   strainqc-longread  long-read steps (ONT / HiFi)  (containers/Dockerfile.longread)
 # The conda solve + image build run on GitHub's runners — no local Docker needed.
 on:
   push:
@@ -8,6 +10,8 @@ on:
     tags: ['v*']            # release tag vX.Y.Z → image tag X.Y.Z (the pipeline's default image)
     paths:                  # main only: rebuild when the image recipe changes (GitHub does not
       - 'containers/Dockerfile'               #   apply path filters to tag pushes)
+      - 'containers/Dockerfile.longread'
+      - 'containers/longread.environment.yml'
       - '.github/workflows/build-container.yml'
   workflow_dispatch:        # manual "Run workflow" from the Actions tab
 
@@ -18,6 +22,14 @@ permissions:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ghcr.io/digibio-ut/strainqc
+            dockerfile: containers/Dockerfile
+          - image: ghcr.io/digibio-ut/strainqc-longread
+            dockerfile: containers/Dockerfile.longread
     steps:
       - uses: actions/checkout@v4
 
@@ -39,7 +51,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/digibio-ut/strainqc
+          images: ${{ matrix.image }}
           tags: |
             type=raw,value=latest
             type=sha,format=short
@@ -49,7 +61,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: containers
-          file: containers/Dockerfile
+          file: ${{ matrix.dockerfile }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

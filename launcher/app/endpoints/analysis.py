@@ -55,6 +55,8 @@ async def start_analysis(request: AnalysisRequest):
     job_id = f"job_{request.file_ids[0]}_{str(uuid.uuid4())[:8]}"
     try:
         info = runner.start_job(job_id, read_paths, reference, request.options or {})
+    except ValueError as e:                 # e.g. two FASTQ files for a long-read sample
+        raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e))
 

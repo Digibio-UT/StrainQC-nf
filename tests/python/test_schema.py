@@ -93,6 +93,20 @@ def test_default_image_is_this_release():
     version = re.search(r"^\s*version\s*=\s*'([^']+)'", (REPO / "nextflow.config").read_text(),
                         re.M).group(1)
     assert CONFIG["strainqc_container"] == f"ghcr.io/digibio-ut/strainqc:{version}"
+    assert CONFIG["strainqc_longread_container"] == f"ghcr.io/digibio-ut/strainqc-longread:{version}"
+
+
+def test_platform_values_match_main_nf():
+    """main.nf routes rows by platform; the samplesheet schema must accept exactly its keys."""
+    main_nf = (REPO / "main.nf").read_text()
+    block = re.search(r"def PLATFORMS = (\[.*?\])", main_nf, re.S).group(1)
+    keys = set(re.findall(r"'([^']*)'\s*:", block))
+    assert set(INPUT_SCHEMA["items"]["properties"]["platform"]["enum"]) == keys
+
+
+def test_unknown_platform_violates_schema():
+    rows = _rows("samplesheet_badplatform.csv")
+    assert list(Draft202012Validator(INPUT_SCHEMA).iter_errors(rows))
 
 
 def test_launcher_only_forwards_known_params():
@@ -116,7 +130,8 @@ def test_required_columns_match_main_nf_check():
     assert "containsKey('sample')" in (REPO / "main.nf").read_text()
 
 
-@pytest.mark.parametrize("sheet", ["samplesheet.csv", "samplesheet_two.csv", "samplesheet_three.csv"])
+@pytest.mark.parametrize("sheet", ["samplesheet.csv", "samplesheet_two.csv", "samplesheet_three.csv",
+                                   "samplesheet_longread.csv"])
 def test_bundled_samplesheets_validate(sheet):
     rows = _rows(sheet)
     Draft202012Validator(INPUT_SCHEMA).validate(rows)
@@ -132,3 +147,13 @@ def test_duplicate_ids_violate_unique_entries():
 def test_sample_ids_with_spaces_are_rejected():
     bad = [{"sample": "my sample", "fastq_1": "a.fastq.gz"}]
     assert list(Draft202012Validator(INPUT_SCHEMA).iter_errors(bad))
+
+
+def test_hpc_modules_profile_does_not_reset_the_executor():
+    """`-profile slurm,hpc_modules` is the production UT HPC setup. A `process { }` block inside
+    the hpc_modules profile replaced the slurm profile's process.executor, so every task ran
+    locally on the head job's node (found in the long-read validation, 2026-12-01)."""
+    text = (REPO / "nextflow.config").read_text()
+    body = re.search(r"^\s*hpc_modules \{\n(.*?)^\s*\}", text, re.S | re.M).group(1)
+    assert not re.search(r"^\s*process\s*\{", body, re.M), "use dotted process.* assignments"
+    assert "process.beforeScript" in body and "withLabel:longread" in body

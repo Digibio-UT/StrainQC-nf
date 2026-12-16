@@ -24,6 +24,8 @@ TOP_LEVEL_ALLOWED = {
     "snp_blast_results", "snp_query_file",
     # optional superset added with the CNVkit step (gatk path + --parent_sample)
     "chromosome_copy_number", "aneuploidy", "cnv_tool",
+    # optional superset added with the long-read path (platform ont | hifi)
+    "platform",
 }
 
 
@@ -87,6 +89,9 @@ def test_gatk_full_contract(fx, tmp_path, run_bin, load_json, gatk_inputs):
     assert (tmp_path / "high_confidence_snps.csv").exists()
     assert res["steps"]["haplotype_caller"] == "completed"
     assert res["steps"]["kraken"] == "completed" and res["steps"]["cnv"] == "completed"
+    # Kraken2 ran on unmapped reads: abundance is re-expressed as % of all 1000 reads
+    ecoli = next(c for c in res["contaminants"] if c["name"] == "Escherichia coli")
+    assert ecoli["percentage"] == 60.0 and ecoli["percentage_of_input"] == 60.0   # 600 / 1000 reads
     assert res["aneuploidy"][0]["seq_id"] == "I"
     linked = [m for m in res["mutations"] if m["evidence_links"]]
     assert [(m["seq_id"], m["position"]) for m in linked] == [("I", "15")]
@@ -138,3 +143,36 @@ def test_breseq_parser_matches_golden_output(fx):
     expected = json.loads((fx / "breseq_ecoli" / "expected_results.json").read_text())
     assert er.parse_breseq_html(str(fx / "breseq_ecoli" / "index.html")) == expected["mutations"]
     assert er.parse_breseq_summary(str(fx / "breseq_ecoli" / "summary.html")) == expected["read_stats"]
+
+
+def test_longread_contract(fx, tmp_path, run_bin, load_json):
+    """Long-read sample: Clair3 VCF (same parser as GATK) + Sniffles2 SVs in one mutation list."""
+    shutil.copy(fx / "flagstat_longread.txt", tmp_path / "flagstat.txt")
+    ph = {n: _no_file(tmp_path, n) for n in ("coverage.tsv", "kraken.report", "mash_screen.tab",
+          "mash_unmapped.tab", "blast_results.tsv", "cnv.json")}
+    (tmp_path / "evidence").mkdir()
+    run_bin("emit_results.py", "--job-id", "lr1", "--caller", "clair3", "--platform", "ont",
+            "--reference", fx / "tiny.gbk", "--reference-gbk", fx / "tiny.gbk",
+            "--vcf", fx / "tiny.vcf", "--sv-vcf", fx / "sv_sniffles.vcf",
+            "--coverage", ph["coverage.tsv"], "--flagstat", "flagstat.txt",
+            "--kraken", ph["kraken.report"], "--mash", ph["mash_screen.tab"],
+            "--mash-unmapped", ph["mash_unmapped.tab"], "--blast", ph["blast_results.tsv"],
+            "--evidence-dir", tmp_path / "evidence", "--cnv", ph["cnv.json"], "--out", "results.json")
+    res = load_json(tmp_path / "results.json")
+
+    _assert_contract(res)
+    assert res["variant_caller"] == "clair3" and res["platform"] == "ont"
+    assert "polymorphism_mode" not in res
+    assert res["steps"]["clair3"] == "completed" and res["steps"]["sniffles"] == "completed"
+    assert len(res["mutations"]) == 7 + 4                       # small variants + merged SVs
+    assert {m["type"] for m in res["mutations"]} >= {"INV", "BND"}
+    assert res["read_stats"]["total_reads"] == 4000             # primary reads, not alignments
+
+
+def test_longread_without_sv_vcf_marks_sniffles_skipped(fx, tmp_path, run_bin, load_json):
+    run_bin("emit_results.py", "--job-id", "lr2", "--caller", "clair3", "--platform", "hifi",
+            "--reference", fx / "tiny.gbk", "--vcf", fx / "tiny.vcf",
+            "--sv-vcf", _no_file(tmp_path, "sv.vcf"), "--out", "results.json")
+    res = load_json(tmp_path / "results.json")
+    _assert_contract(res)
+    assert res["steps"]["sniffles"] == "skipped" and len(res["mutations"]) == 7

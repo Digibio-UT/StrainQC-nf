@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Digibio-UT/StrainQC-nf/main/assets/schema_input.json",
   "title": "StrainQC-nf samplesheet",
-  "description": "One row per sample: sample id and its FASTQ file(s).",
+  "description": "One row per sample: sample id, its FASTQ file(s) and, for long reads, the sequencing platform.",
   "type": "array",
   "items": {
     "type": "object",
@@ -25,6 +25,16 @@
         "exists": true,
         "pattern": "^\\S+\\.f(ast)?q(\\.gz)?$",
         "errorMessage": "fastq_2, if given, must be a FASTQ file (.fq, .fastq, optionally .gz) without spaces"
+      },
+      "platform": {
+        "type": "string",
+        "enum": ["", "illumina", "ont", "nanopore", "hifi", "pacbio", "pacbio_hifi"],
+        "errorMessage": "platform must be illumina (default, may be empty), ont or hifi"
+      },
+      "clair3_model": {
+        "type": "string",
+        "pattern": "^\\S*$",
+        "errorMessage": "clair3_model is a Clair3 model name or path without spaces (long-read samples only)"
       }
     },
     "required": ["sample", "fastq_1"]

@@ -25,7 +25,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-def _parse_vcf_mutations(vcf_path: str, freq_threshold: float = 0.9, min_qual: float = 0.0) -> list:
+def _parse_vcf_mutations(vcf_path: str, freq_threshold: float = 0.9, min_qual: float = 0.0,
+                         format_af: bool = False) -> list:
     """Parse a VCF into breseq-GD-compatible mutation dicts {type, seq_id, pos, parts, freq}."""
     mutations = []
     with open(vcf_path, "r") as f:
@@ -54,6 +55,13 @@ def _parse_vcf_mutations(vcf_path: str, freq_threshold: float = 0.9, min_qual: f
                         freq = float(field.split("=")[1].split(",")[0])
                     except Exception:
                         pass
+            # Clair3 puts AF in the sample (FORMAT) column instead of INFO.
+            if format_af and len(cols) >= 10 and "AF" in cols[8].split(":"):
+                try:
+                    fmt = dict(zip(cols[8].split(":"), cols[9].split(":")))
+                    freq = float(fmt["AF"].split(",")[0])
+                except (ValueError, KeyError):
+                    pass
             if freq < freq_threshold:
                 continue
 
@@ -123,9 +131,14 @@ def _find_reference_gbk(job_dir: str):
     return None
 
 
+VCF_CALLERS = ("gatk", "clair3")   # callers whose small variants come from a VCF (not breseq GD)
+
+
 def _find_gatk_vcf(job_dir: str):
-    """Pipeline names the VCF <sample>.vcf (not the old fixed variants.vcf) — glob for it."""
-    hits = sorted(glob.glob(os.path.join(job_dir, "gatk", "*.vcf")))
+    """Small-variant VCF of a job: GATK writes gatk/<sample>.vcf, the long-read path
+    longread/<sample>.clair3.vcf (Sniffles2 SVs are not applied to the consensus)."""
+    hits = (sorted(glob.glob(os.path.join(job_dir, "gatk", "*.vcf")))
+            or sorted(glob.glob(os.path.join(job_dir, "longread", "*.clair3.vcf"))))
     return hits[0] if hits else None
 
 
@@ -144,15 +157,16 @@ async def generate_consensus(job_id: str, freq_threshold: float = 0.9, min_qual:
     variant_caller = metadata.get("variant_caller", "breseq")
 
     try:
-        if variant_caller == "gatk":
+        if variant_caller in VCF_CALLERS:
             gbk_path = _find_reference_gbk(job_dir)
             if not gbk_path:
                 raise HTTPException(status_code=404, detail="Reference genome file not found.")
             ref_records = SeqIO.to_dict(SeqIO.parse(gbk_path, "genbank"))
             vcf_path = _find_gatk_vcf(job_dir)
             if not vcf_path:
-                raise HTTPException(status_code=404, detail="VCF file not found in GATK results.")
-            mutations = _parse_vcf_mutations(vcf_path, freq_threshold, min_qual)
+                raise HTTPException(status_code=404, detail="Variant VCF not found in the job results.")
+            mutations = _parse_vcf_mutations(vcf_path, freq_threshold, min_qual,
+                                     format_af=variant_caller == "clair3")
         else:
             ref_path = os.path.join(job_dir, "breseq", "data", "reference.fasta")
             gd_path = os.path.join(job_dir, "breseq", "output", "output.gd")
@@ -260,11 +274,12 @@ async def get_consensus_preview(job_id: str, freq_threshold: float = 0.0, min_qu
             pass
 
     mutations = []
-    if variant_caller == "gatk":
+    if variant_caller in VCF_CALLERS:
         vcf_path = _find_gatk_vcf(job_dir)
         if not vcf_path:
             return []
-        for m in _parse_vcf_mutations(vcf_path, freq_threshold, min_qual):
+        for m in _parse_vcf_mutations(vcf_path, freq_threshold, min_qual,
+                                     format_af=variant_caller == "clair3"):
             parts, m_type = m["parts"], m["type"]
             new_base = parts[5] if m_type != "SUB" else (parts[6] if len(parts) > 6 else "")
             desc = {"SNP": f"?->{new_base}", "DEL": f"DEL({parts[5]}bp)",
@@ -461,10 +476,11 @@ async def download_consensus_gbk(job_id: str, approved_proposals: List[MutationP
             pass
 
     mutations = []
-    if variant_caller == "gatk":
+    if variant_caller in VCF_CALLERS:
         vcf_path = _find_gatk_vcf(job_dir)
         if vcf_path:
-            mutations = _parse_vcf_mutations(vcf_path, freq_threshold, min_qual)
+            mutations = _parse_vcf_mutations(vcf_path, freq_threshold, min_qual,
+                                     format_af=variant_caller == "clair3")
     else:
         gd_path = os.path.join(job_dir, "breseq", "output", "output.gd")
         if os.path.exists(gd_path):

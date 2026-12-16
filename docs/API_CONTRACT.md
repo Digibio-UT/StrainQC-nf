@@ -80,17 +80,22 @@ and for add: `start?`, `end?`, `strand?=1`, `seq_id?`.
 ```
 {
   job_id, status,
-  variant_caller?: "breseq"|"gatk",
+  variant_caller?: "breseq"|"gatk"|"clair3",      // clair3 = long-read path (ONT / PacBio HiFi)
+  platform?: "ont"|"hifi",                         // long-read samples only; absent for Illumina
   polymorphism_mode?: bool,
   reference_file?,
   steps?: { <step>: <state-string> },
   mutations?: [ { type, seq_id, position, mutation, freq, annotation, gene,
                   description, details:[str], evidence_links?:[{text,url}] } ],
+              // long-read path adds structural variants with type INS|DEL|INV|DUP|BND
+              // (mutation e.g. "Δ2,000 bp", "inversion 5,000 bp"; duplicate SV records merged)
   read_stats?: { total_reads, mapped_percentage, unmapped_percentage, unmapped_reads },
   coverage_file?, hc_snps_file?, unmapped_files?:[str],
   mash_results?:        [ {identity, shared_hashes, median_multiplicity, p_value, query_id, comment} ],
   mash_unmapped_results?: [ <same as mash_results> ],
-  contaminants?:        [ {name, rank, percentage, reads} ],
+  contaminants?:        [ {name, rank, percentage, reads, percentage_of_input?} ],
+              // percentage = % of ALL sequenced reads. GATK / long-read paths classify only the
+              // unmapped reads; Kraken2's own share of those is kept as percentage_of_input.
   blast_results?:       [ {title, count, identity, evalue, queries} ],
   snp_blast_results?:   [ <BlastHit> ],   snp_query_file?
   // CNV superset (GATK path, only when --parent_sample is set; absent otherwise):

@@ -81,8 +81,17 @@ nextflow run . -profile hpc \
     --outdir results_myrun
 ```
 
-Samplesheet columns: `sample,fastq_1,fastq_2` (fastq_2 blank = single-end). Read paths may be
-absolute, a URL, or relative to the samplesheet file.
+Samplesheet columns: `sample,fastq_1,fastq_2` (fastq_2 blank = single-end), optionally
+`platform` (`illumina` default, `ont`, `hifi`) and `clair3_model`. Read paths may be absolute,
+a URL, or relative to the samplesheet file.
+
+Long reads on the UT HPC with modules: create the conda env once, then use `hpc_modules` as usual
+(long-read steps activate it through `--hpc_longread_pre_command`):
+
+```bash
+conda env create -n strainqc-longread -f containers/longread.environment.yml   # in a Slurm job
+nextflow run . -profile slurm,hpc_modules --input longreads.csv --reference genome.gbk --ploidy 1
+```
 
 ## Regenerating the test dataset
 

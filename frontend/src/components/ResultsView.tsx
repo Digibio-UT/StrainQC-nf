@@ -74,8 +74,9 @@ interface Mutation {
 interface Contaminant {
     name: string;
     rank: string;
-    percentage: number;
+    percentage: number;            // % of all sequenced reads
     reads: number;
+    percentage_of_input?: number;  // Kraken2's own % (of the unmapped reads it classified)
 }
 
 interface BlastHit {
@@ -99,6 +100,7 @@ interface AnalysisResult {
     job_id: string;
     status: string;
     variant_caller?: string;
+    platform?: 'ont' | 'hifi';
     polymorphism_mode?: boolean;
     mutations?: Mutation[];
     contaminants?: Contaminant[];
@@ -263,6 +265,9 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
     const [status, setStatus] = useState<string>('loading');
     const [processingSteps, setProcessingSteps] = useState<Record<string, string>>({});
     const [results, setResults] = useState<AnalysisResult | null>(null);
+    // GATK and the long-read path (Clair3) both produce a VCF: read evidence is served by the
+    // /evidence endpoint and unmapped reads sit under gatk/. Only breseq has its own HTML tree.
+    const vcfCaller = results?.variant_caller === 'gatk' || results?.variant_caller === 'clair3';
     const [coverage, setCoverage] = useState<CoverageData[]>([]);
     const [features, setFeatures] = useState<GenomeFeature[]>([]);
     const [error, setError] = useState<string>('');
@@ -829,9 +834,11 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                             border: `1px solid ${results.variant_caller === 'gatk' ? '#a5d6a7' : '#90caf9'}`,
                             fontWeight: 600,
                         }}>
-                            {results.variant_caller === 'gatk' 
-                                ? (results.polymorphism_mode ? 'GATK Mutect2' : 'GATK') 
-                                : 'breseq'}
+                            {results.variant_caller === 'gatk'
+                                ? (results.polymorphism_mode ? 'GATK Mutect2' : 'GATK')
+                                : results.variant_caller === 'clair3'
+                                    ? `Clair3 + Sniffles2${results.platform ? ` (${results.platform === 'hifi' ? 'PacBio HiFi' : 'Nanopore'})` : ''}`
+                                    : 'breseq'}
                         </span>
                     )}
                 </div>
@@ -945,7 +952,7 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                             }} 
                         />
                     </div>
-                    {results?.variant_caller === 'gatk' && (
+                    {vcfCaller && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', backgroundColor: '#f5f5f5', padding: '5px 10px', borderRadius: '5px' }}>
                             <label style={{ fontSize: '0.85em', color: '#666', fontWeight: 500 }}>
                                 Min QUAL:
@@ -1270,7 +1277,7 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                         selectedVariantPos={selectedVariantPos}
                         jobId={jobId}
                         onEvidenceOpen={(url) => setEvidenceUrl(
-                            results?.variant_caller === 'gatk'
+                            vcfCaller
                                 ? `/api/v1/analysis/evidence/${jobId}?path=${encodeURIComponent(url)}`
                                 : `/results_files/${jobId}/breseq/output/${url}`
                         )}
@@ -1418,7 +1425,7 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                         {results.unmapped_files.map((file, idx) => (
                             <li key={idx} style={{ marginBottom: '8px' }}>
                                 <a 
-                                    href={`/results_files/${jobId}/${results.variant_caller === 'gatk' ? 'gatk' : 'breseq/data'}/${file}`}
+                                    href={`/results_files/${jobId}/${vcfCaller ? 'gatk' : 'breseq/data'}/${file}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     style={{ color: '#1976d2', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '8px' }}
@@ -1527,14 +1534,16 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                 <div style={{ marginBottom: '30px' }}>
                     <h3 style={{ color: '#d32f2f' }}>Detected Contaminants (Kraken2)</h3>
                     <p style={{ fontSize: '0.9em', color: '#666' }}>
-                        Taxonomic classification of unmapped reads.
+                        {vcfCaller
+                            ? 'Taxonomic classification of the reads that did not map to the reference. Share is the percentage of all sequenced reads.'
+                            : 'Taxonomic classification of all reads. Share is the percentage of all sequenced reads.'}
                     </p>
                     <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '10px' }}>
                         <thead>
                             <tr style={{ backgroundColor: '#f2f2f2' }}>
                                 <th style={{ padding: '8px', border: '1px solid #ddd' }}>Organism</th>
                                 <th style={{ padding: '8px', border: '1px solid #ddd' }}>Rank</th>
-                                <th style={{ padding: '8px', border: '1px solid #ddd' }}>Abundance</th>
+                                <th style={{ padding: '8px', border: '1px solid #ddd' }}>% of all reads</th>
                                 <th style={{ padding: '8px', border: '1px solid #ddd' }}>Reads</th>
                             </tr>
                         </thead>
@@ -1543,7 +1552,10 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                                 <tr key={idx}>
                                     <td style={{ padding: '8px', border: '1px solid #ddd' }}>{c.name}</td>
                                     <td style={{ padding: '8px', border: '1px solid #ddd' }}>{c.rank}</td>
-                                    <td style={{ padding: '8px', border: '1px solid #ddd' }}>{c.percentage}%</td>
+                                    <td style={{ padding: '8px', border: '1px solid #ddd' }}
+                                        title={c.percentage_of_input !== undefined ? `${c.percentage_of_input}% of the unmapped reads` : undefined}>
+                                        {c.percentage}%
+                                    </td>
                                     <td style={{ padding: '8px', border: '1px solid #ddd' }}>{c.reads}</td>
                                 </tr>
                             ))}
@@ -1611,7 +1623,7 @@ const ResultsView: React.FC<ResultsViewProps> = ({ jobId }) => {
                                                 <button 
                                                     key={i}
                                                     onClick={() => setEvidenceUrl(
-                                                        results.variant_caller === 'gatk'
+                                                        vcfCaller
                                                             ? `/api/v1/analysis/evidence/${jobId}?path=${encodeURIComponent(link.url)}`
                                                             : `/results_files/${jobId}/breseq/output/${link.url}`
                                                     )}

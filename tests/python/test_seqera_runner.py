@@ -195,3 +195,67 @@ def test_seqera_start_needs_a_pipeline_id(site, fake_api, monkeypatch):
     monkeypatch.setattr(settings, "SEQERA_PIPELINE_ID", None)
     with pytest.raises(RuntimeError, match="SEQERA_PIPELINE_ID"):
         runner.start_job("job_y", site["reads"], site["ref"], {})
+
+
+# ── long reads: platform / Clair3 model go into the samplesheet ──────────────────────
+
+def test_samplesheet_columns_by_platform():
+    from app.samplesheet import samplesheet_text
+    assert samplesheet_text("j", ["a.fq", "b.fq"]) == "sample,fastq_1,fastq_2\nj,a.fq,b.fq\n"
+    assert samplesheet_text("j", ["a.fq"], "illumina") == "sample,fastq_1,fastq_2\nj,a.fq,\n"
+    assert samplesheet_text("j", ["a.fq"], "ont", "r1041_e82_400bps_sup_v430_bacteria_finetuned") == (
+        "sample,fastq_1,fastq_2,platform,clair3_model\n"
+        "j,a.fq,,ont,r1041_e82_400bps_sup_v430_bacteria_finetuned\n")
+    assert samplesheet_text("j", ["a.fq"], "HiFi") == "sample,fastq_1,fastq_2,platform,clair3_model\nj,a.fq,,hifi,\n"
+
+
+@pytest.mark.parametrize("reads,platform,model,msg", [
+    (["a.fq", "b.fq"], "ont", None, "exactly one FASTQ"),
+    (["a.fq"], "minion", None, "Unknown platform"),
+    (["a.fq"], "ont", "bad,model", "Invalid Clair3 model"),
+    (["a", "b", "c"], "illumina", None, "one FASTQ"),
+])
+def test_samplesheet_rejects_what_the_pipeline_would(reads, platform, model, msg):
+    from app.samplesheet import samplesheet_text
+    with pytest.raises(ValueError, match=msg):
+        samplesheet_text("j", reads, platform, model)
+
+
+def test_local_long_read_job_writes_platform_and_forwards_lr_options(site, fake_api, monkeypatch):
+    monkeypatch.setattr(settings, "LAUNCH_MODE", "local")
+    monkeypatch.setattr(settings, "WITH_TOWER", False)
+    monkeypatch.setattr(settings, "NF_EXTRA_ARGS", "")
+    seen = {}
+
+    class FakeProc:
+        pid = 7
+
+        def poll(self):
+            return None
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda cmd, **kw: seen.setdefault("cmd", cmd) and FakeProc())
+    runner.start_job("job_lr", site["reads"][:1], site["ref"],
+                     {"platform": "ont", "clair3_model": "r1041_e82_400bps_sup_v520", "ploidy": 1,
+                      "lr_min_length": 1000, "lr_max_coverage": 0})
+    sheet = (settings.RESULTS_DIR / "job_lr" / "_nf" / "samplesheet.csv").read_text().splitlines()
+    assert sheet == ["sample,fastq_1,fastq_2,platform,clair3_model",
+                     f"job_lr,{site['reads'][0]},,ont,r1041_e82_400bps_sup_v520"]
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--lr_min_length") + 1] == "1000" and cmd[cmd.index("--lr_max_coverage") + 1] == "0"
+    assert "--platform" not in cmd and "--clair3_model" not in cmd    # samplesheet columns, not params
+
+
+def test_long_read_job_with_two_files_is_rejected_before_launch(site, fake_api, monkeypatch):
+    monkeypatch.setattr(settings, "LAUNCH_MODE", "seqera")
+    with pytest.raises(ValueError, match="exactly one FASTQ"):
+        runner.start_job("job_bad", site["reads"], site["ref"], {"platform": "hifi"})
+    assert fake_api[0] == [] and not (settings.RESULTS_DIR / "job_bad").exists()
+
+
+def test_seqera_long_read_samplesheet(site, fake_api, monkeypatch):
+    monkeypatch.setattr(settings, "LAUNCH_MODE", "seqera")
+    runner.start_job("job_hifi", site["reads"][:1], site["ref"], {"platform": "hifi", "ploidy": 2})
+    sheet = (settings.RESULTS_DIR / "job_hifi" / "_nf" / "samplesheet.csv").read_text().splitlines()
+    assert sheet == ["sample,fastq_1,fastq_2,platform,clair3_model",
+                     "job_hifi,az://aletest/StrainQC/app/uploads/r1.fastq,,hifi,"]
+    params = json.loads(fake_api[0][-1][2]["launch"]["paramsText"])
+    assert params["ploidy"] == 2 and "platform" not in params

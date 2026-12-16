@@ -1,0 +1,4 @@
+sample,fastq_1,fastq_2,platform,clair3_model
+shortA,reads.fastq.gz,,,
+ontB,reads.fastq.gz,,ont,
+hifiC,reads.fastq.gz,,hifi,hifi_sequel2
