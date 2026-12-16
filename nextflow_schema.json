@@ -292,13 +292,13 @@
       "properties": {
         "strainqc_container": {
           "type": "string",
-          "default": "ghcr.io/digibio-ut/strainqc:0.2.1",
+          "default": "ghcr.io/digibio-ut/strainqc:0.3.0",
           "description": "All-in-one tool image. The default is the published image for this release; a local .sif also works with Apptainer.",
           "fa_icon": "fab fa-docker"
         },
         "strainqc_longread_container": {
           "type": "string",
-          "default": "ghcr.io/digibio-ut/strainqc-longread:0.2.1",
+          "default": "ghcr.io/digibio-ut/strainqc-longread:0.3.0",
           "description": "Tool image for the long-read steps (minimap2, Clair3 + models, Sniffles2, chopper, rasusa, seqkit).",
           "fa_icon": "fab fa-docker"
         },
