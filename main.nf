@@ -52,6 +52,10 @@ workflow {
             error "Sample '${row.sample}': unknown platform '${row.platform}' (use illumina, ont or hifi)"
         if (platformOf(row) != 'illumina' && row.fastq_2)
             error "Sample '${row.sample}': long reads (${platformOf(row)}) take one FASTQ; leave fastq_2 empty"
+        // The model name is substituted into the CLAIR3 bash script, so allow only plain
+        // names / paths (nf-schema's pattern in assets/schema_input.json is not enforced at run time).
+        if (row.clair3_model && !(row.clair3_model ==~ /[A-Za-z0-9._\/+-]+/))
+            error "Sample '${row.sample}': clair3_model '${row.clair3_model}' may only contain letters, digits and . _ / + -"
     }
     def run_short = rows.any { platformOf(it) == 'illumina' }
     def run_long  = rows.any { platformOf(it) != 'illumina' }
