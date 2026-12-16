@@ -17,7 +17,7 @@ come from the Seqera compute environment.
 ## 2. Add the pipeline to the Launchpad
 
 - **Pipeline to launch:** `https://github.com/Digibio-UT/StrainQC-nf`
-- **Revision:** a release tag, e.g. `v0.2.1`. Pin a tag rather than `main`: each tag runs exactly
+- **Revision:** a release tag, e.g. `v0.3.0`. Pin a tag rather than `main`: each tag runs exactly
   its matching image (`strainqc_container` defaults to `ghcr.io/digibio-ut/strainqc:<version>`).
 - **Config profiles:** `azure`
 - **Compute environment:** the Azure Batch one from step 1.
@@ -50,7 +50,7 @@ account and set `kraken2_db` (the database directory) and `mash_db` (the `.msh` 
 
 ## 5. Running without Seqera
 
-`nextflow run Digibio-UT/StrainQC-nf -r v0.2.1 -profile azure -w az://<container>/work …` with
+`nextflow run Digibio-UT/StrainQC-nf -r v0.3.0 -profile azure -w az://<container>/work …` with
 the credentials in `AZURE_STORAGE_ACCOUNT_NAME` / `AZURE_STORAGE_ACCOUNT_KEY` and
 `AZURE_BATCH_ACCOUNT_NAME` / `AZURE_BATCH_ACCOUNT_KEY`, plus `azure.batch.location` in a
 `-c site.config`.
